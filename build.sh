@@ -63,7 +63,7 @@ sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD/" Resources/Info.plist >
 # offers the app in System Settings → General → Language & Region → Applications.
 mkdir -p "$APP/Contents/Resources/i18n"
 cp i18n/*.json "$APP/Contents/Resources/i18n/"
-for lproj in en es pt-BR de fr it pl tr uk ru id ko zh-Hans; do
+for lproj in en es pt-BR de fr it pl tr uk be ru id ko zh-Hans; do
   mkdir -p "$APP/Contents/Resources/$lproj.lproj"
 done
 

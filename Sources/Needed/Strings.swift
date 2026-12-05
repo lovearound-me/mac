@@ -14,7 +14,7 @@ final class Strings {
     /// The site's languages by their own names, in its order.
     static let languages: [(code: String, name: String)] = [
         ("en", "English"), ("es", "Español"), ("pt", "Português"), ("de", "Deutsch"), ("fr", "Français"),
-        ("it", "Italiano"), ("pl", "Polski"), ("tr", "Türkçe"), ("uk", "Українська"), ("ru", "Русский"),
+        ("it", "Italiano"), ("pl", "Polski"), ("tr", "Türkçe"), ("uk", "Українська"), ("be", "Беларуская"), ("ru", "Русский"),
         ("id", "Bahasa Indonesia"), ("ko", "한국어"), ("zh", "中文"),
     ]
     static let fallback = "en"
@@ -94,7 +94,7 @@ final class Strings {
     static func category(_ lang: String, _ number: Int) -> String {
         let n = abs(number)
         switch lang {
-        case "ru", "uk":
+        case "ru", "uk", "be":
             if n % 10 == 1 && n % 100 != 11 { return "one" }
             if (2...4).contains(n % 10) && !(12...14).contains(n % 100) { return "few" }
             return "many"
