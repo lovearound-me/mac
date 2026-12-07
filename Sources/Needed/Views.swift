@@ -402,9 +402,10 @@ struct CloseCircles: View {
             .padding(.top, 4)
 
             TimelineView(.periodic(from: .now, by: 10)) { context in
-                // With names under the circles the caption only says what just happened.
-                let justSent = model.anyoneSentAt.map { context.date.timeIntervalSince($0) < 120 } ?? false
-                if !named || model.sent != nil || hovered == AnyoneCircle.id || justSent {
+                // With names under the circles there is no caption: the names say who,
+                // the tooltips say the rest, and a line that came and went on hover
+                // made the whole menu jump. Only the hint to add circles stays.
+                if !named || (close.isEmpty && !model.contacts.isEmpty) {
                     caption(close, at: context.date)
                         .font(.system(size: 12.5, weight: .semibold))
                         .lineLimit(1)
