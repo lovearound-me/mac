@@ -7,6 +7,11 @@ final class Stream {
     var onSignal: () -> Void = {}
     /// Take signals to anyone too; set before `start` or followed by `restart`.
     var anyone = true
+    /// This computer's device: the socket is then the device's, and the
+    /// device's own settings decide what it takes (`anyone` is not sent).
+    var device: String?
+    /// The server turned `?device=` down (400): removed from another app.
+    var onDeviceGone: () -> Void = {}
     var onAuthLost: () -> Void = {}
     /// The address book may have changed: on every (re)connect, since events
     /// could be missed while offline, and on a "sync" hint from the server.
@@ -90,7 +95,9 @@ final class Stream {
             guard running, gen == generation else { return }
             var url = URLComponents(url: Config.apiBase.appendingPathComponent("v1/stream"), resolvingAgainstBaseURL: false)!
             url.scheme = "wss"
-            if !anyone {
+            if let device {
+                url.queryItems = [URLQueryItem(name: "device", value: device)]
+            } else if !anyone {
                 url.queryItems = [URLQueryItem(name: "anyone", value: "false")]
             }
             var req = URLRequest(url: url.url!)
@@ -147,8 +154,13 @@ final class Stream {
                 guard let self, gen == self.generation else { return }
                 switch result {
                 case .failure:
-                    if (socket.response as? HTTPURLResponse)?.statusCode == 401 {
+                    let code = (socket.response as? HTTPURLResponse)?.statusCode
+                    if code == 401 {
                         self.refreshToken = true
+                    }
+                    if code == 400, self.device != nil {
+                        self.device = nil
+                        self.onDeviceGone()
                     }
                     self.scheduleReconnect(gen)
                 case .success(let message):

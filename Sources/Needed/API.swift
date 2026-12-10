@@ -98,6 +98,8 @@ struct Me: Codable {
 
 enum APIError: LocalizedError {
     case status(Int, String)
+    /// 429, with the server's `retry_after` in seconds when it said.
+    case limited(TimeInterval?)
 
     /// A 13th close person: "Рядом" holds 12.
     var tooManyClose: Bool {
@@ -107,6 +109,7 @@ enum APIError: LocalizedError {
 
     var status: Int {
         if case .status(let code, _) = self { return code }
+        if case .limited = self { return 429 }
         return 0
     }
 
@@ -115,13 +118,22 @@ enum APIError: LocalizedError {
         if case .status(400, "code") = self { return tr("Не похоже на ссылку-приглашение") }
         if case .status(409, "book_full") = self { return tr("В списке уже 200 человек") }
         if tooManyClose { return tr("Рядом уже 12 человек: сначала убери кого-нибудь.") }
+        if case .limited(let wait) = self { return APIError.limitText(wait) }
         switch status {
         case 401: return tr("Сервер не принял вход, попробуй чуть позже")
         case 404: return tr("Не нашли")
         case 409: return tr("Уже есть в списке")
-        case 429: return tr("Слишком много попыток, попробуй через час")
+        case 429: return APIError.limitText(nil)
         default: return tr("Сервер не ответил, попробуй ещё раз")
         }
+    }
+
+    /// By how long the server asks to wait; unknown is the longest.
+    static func limitText(_ wait: TimeInterval?) -> String {
+        guard let wait else { return tr("Слишком много попыток, попробуй через час") }
+        if wait <= 90 { return tr("Слишком много попыток, попробуй через минуту") }
+        if wait <= 20 * 60 { return tr("Слишком много попыток, попробуй через несколько минут") }
+        return tr("Слишком много попыток, попробуй через час")
     }
 }
 
@@ -195,6 +207,15 @@ final class API {
         return try decode(Token.self, try await request("POST", "v1/devices/\(id)/token")).token
     }
 
+    /// This computer as a device (`macos`): 201 with the device, no token.
+    func makeComputer(name: String) async throws -> Device {
+        let body: [String: Any] = ["kind": "macos", "name": name, "capabilities": ["receive"]]
+        let data = try await request("POST", "v1/devices", body: body)
+        struct Wrapped: Decodable { let device: Device }
+        if let wrapped = try? decode(Wrapped.self, data) { return wrapped.device }
+        return try decode(Device.self, data)
+    }
+
     func deleteDevice(_ id: String) async throws {
         _ = try await request("DELETE", "v1/devices/\(id)")
     }
@@ -224,6 +245,11 @@ final class API {
             }
             guard (200..<300).contains(status) else {
                 let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                if status == 429 {
+                    // The body first: the header may be dropped on the way.
+                    let header = (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+                    throw APIError.limited((json?["retry_after"] as? NSNumber)?.doubleValue ?? header)
+                }
                 // `code` is for programs; `error` is the same in words and may change.
                 throw APIError.status(status, json?["code"] as? String ?? json?["error"] as? String ?? "")
             }

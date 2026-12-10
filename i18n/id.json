@@ -182,6 +182,8 @@
   "Скопировать свой Love ID": "Salin Love ID-mu",
   "Скопировать ссылку": "Salin tautan",
   "Скопировать токен": "Salin token",
+  "Слишком много попыток, попробуй через минуту": "Terlalu banyak percobaan, coba lagi dalam satu menit",
+  "Слишком много попыток, попробуй через несколько минут": "Terlalu banyak percobaan, coba lagi dalam beberapa menit",
   "Слишком много попыток, попробуй через час": "Terlalu banyak percobaan, coba lagi dalam satu jam",
   "Слишком много попыток, попробуй чуть позже": "Terlalu banyak percobaan, coba lagi sebentar lagi",
   "Смайликов за раз": "Emoji sekaligus",
@@ -252,5 +254,6 @@
   "с": "Dari",
   "сердечки приходят уведомлением": "hati datang sebagai notifikasi",
   "только свет": "hanya cahaya",
-  "через телефон": "lewat ponsel"
+  "через телефон": "lewat ponsel",
+  "это устройство": "perangkat ini"
 }

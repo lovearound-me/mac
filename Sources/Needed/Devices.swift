@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 
 /// Settings → Устройства: every place the hearts go (phones, computers,
@@ -25,7 +26,7 @@ struct DevicesView: View {
             if let created = model.createdDevice {
                 tokenCard(created)
             } else if let id = opened, let device = devices?.first(where: { $0.id == id }) {
-                DeviceCard(device: device, back: { opened = nil }, changed: replace, removed: { gone in
+                DeviceCard(device: device, own: device.id == ownID, back: { opened = nil }, changed: replace, removed: { gone in
                     devices?.removeAll { $0.id == gone }
                     opened = nil
                 })
@@ -90,7 +91,7 @@ struct DevicesView: View {
     }
 
     private func row(_ device: Device) -> some View {
-        let line = device.statusLine()
+        let line = device.statusLine(own: device.id == ownID)
         return Button {
             error = nil
             opened = device.id
@@ -167,7 +168,17 @@ struct DevicesView: View {
         name.trimmingCharacters(in: .whitespaces)
     }
 
+    /// This Mac's own device: «это устройство», and no removal in its card.
+    private var ownID: String? {
+        #if DEBUG
+        if let own = ProcessInfo.processInfo.environment["LOVEAROUND_DEVICES_OWN"] { return own }
+        #endif
+        return model.deviceID
+    }
+
     private func replace(_ device: Device) {
+        // This Mac's switches follow a change made in its own card.
+        model.mirror(device)
         guard let index = devices?.firstIndex(where: { $0.id == device.id }) else { return }
         devices?[index] = device
     }
@@ -228,6 +239,8 @@ struct DevicesView: View {
 private struct DeviceCard: View {
     @EnvironmentObject var model: AppModel
     let device: Device
+    /// This Mac: it would come straight back, so there is no removal.
+    let own: Bool
     let back: () -> Void
     let changed: (Device) -> Void
     let removed: (String) -> Void
@@ -303,6 +316,14 @@ private struct DeviceCard: View {
                 Text(error).font(.system(size: 12)).foregroundColor(.danger)
             }
 
+            if !own {
+                removal
+            }
+        }
+        .onAppear { name = device.name }
+    }
+
+    private var removal: some View {
             VStack(alignment: .leading, spacing: 6) {
                 if confirmRemove {
                     HStack(spacing: 8) {
@@ -321,8 +342,6 @@ private struct DeviceCard: View {
                 }
                 if let note = removalNote { Note(note) }
             }
-        }
-        .onAppear { name = device.name }
     }
 
     private var header: some View {
@@ -349,7 +368,7 @@ private struct DeviceCard: View {
             } else if device.isWatch {
                 Text(kind + " · " + tr("сердечки приходят уведомлением"))
             } else {
-                let line = device.statusLine()
+                let line = device.statusLine(own: own)
                 Text(kind + " · ") + Text(line.ok ? "● " + line.text : line.text).foregroundColor(line.ok ? .ok : .faint)
             }
         }
@@ -589,6 +608,12 @@ final class DevicesShot: NSObject, NSApplicationDelegate {
     private var window: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if ProcessInfo.processInfo.environment["LOVEAROUND_UNREGISTER"] != nil {
+            try? SMAppService.mainApp.unregister()
+            print("login item:", SMAppService.mainApp.status.rawValue)
+            NSApp.terminate(nil)
+            return
+        }
         let model = AppModel()
         let hosting = NSHostingController(rootView: DevicesView()
             .padding(.horizontal, 20)

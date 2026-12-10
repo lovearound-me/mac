@@ -61,7 +61,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // Before anything reads the settings or the session.
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["LOVEAROUND_TEST_ID_TOKEN"] == nil { Migration.run() }
+        #else
         Migration.run()
+        #endif
         // Created early: a lovearound:// link that launched the app arrives before didFinish.
         model = AppModel()
     }
@@ -87,6 +91,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         model.start()
+        #if DEBUG
+        // Live check: LOVEAROUND_TEST_STEPS="toggle,signout" after the start.
+        if let steps = ProcessInfo.processInfo.environment["LOVEAROUND_TEST_STEPS"] {
+            Task { @MainActor [model] in
+                guard let model else { return }
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                print("device:", model.deviceID ?? "none", "receive:", model.receiveHere, "anyone:", model.acceptAnyone)
+                for step in steps.split(separator: ",") {
+                    switch step {
+                    case "toggle": model.acceptAnyone.toggle()
+                    case "signout": model.signOut()
+                    default: break
+                    }
+                    try? await Task.sleep(nanoseconds: 6_000_000_000)
+                    print("after \(step): device:", model.deviceID ?? "none", "anyone:", model.acceptAnyone, "problem:", model.problem ?? "-")
+                }
+                NSApp.terminate(nil)
+            }
+        }
+        #endif
         model.offerPastedInviteOnFirstLaunch()
         if Strings.reopenSettings && model.signedIn {
             openSettings()

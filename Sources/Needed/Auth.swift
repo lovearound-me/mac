@@ -54,6 +54,19 @@ final class Auth {
     private let file: URL
 
     init() {
+        #if DEBUG
+        // A live check against the server with a test account's ID token
+        // (an hour's worth): the session lives in a scratch folder, never in
+        // the real one. LOVEAROUND_TEST_ID_TOKEN=… LOVEAROUND_TEST_UID=… swift run
+        let env = ProcessInfo.processInfo.environment
+        if let token = env["LOVEAROUND_TEST_ID_TOKEN"], let uid = env["LOVEAROUND_TEST_UID"] {
+            file = FileManager.default.temporaryDirectory.appendingPathComponent("lovearound-test-session.json")
+            session = Session(uid: uid, email: "test", refreshToken: "-")
+            idToken = token
+            expiresAt = Date().addingTimeInterval(3000)
+            return
+        }
+        #endif
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(Migration.supportFolder, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

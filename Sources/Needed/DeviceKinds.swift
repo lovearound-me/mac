@@ -80,7 +80,9 @@ extension Device {
         StatusLine(text: receives && sends ? tr("принимает и отправляет") : receives ? tr("принимает") : sends ? tr("отправляет") : tr("не принимает"))
     }
 
-    func statusLine(now: Date = Date()) -> StatusLine {
+    /// `own`: this Mac's own device, whatever else it says.
+    func statusLine(own: Bool = false, now: Date = Date()) -> StatusLine {
+        if own { return StatusLine(text: tr("это устройство"), ok: true) }
         if isPhone {
             if let till = pausedTill(now: now) { return StatusLine(text: tr("на паузе до {time}", ["time": Device.hhmm(till)])) }
             return does

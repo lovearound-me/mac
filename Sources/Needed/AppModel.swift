@@ -57,6 +57,9 @@ final class AppModel: ObservableObject {
         didSet {
             defaults.set(acceptAnyone, forKey: "acceptAnyone")
             anyoneChanged()
+            if !mirroring && acceptAnyone != oldValue {
+                saveToDevice(["accept_anyone": acceptAnyone]) { [weak self] in self?.setMirrored { $0.acceptAnyone = oldValue } }
+            }
         }
     }
     /// "Получать сердечки на этом Mac": off, no signal shows here at all and the
@@ -66,6 +69,97 @@ final class AppModel: ObservableObject {
             defaults.set(receiveHere, forKey: "receiveHere")
             anyoneChanged()
             onIconChange()
+            if !mirroring && receiveHere != oldValue {
+                saveToDevice(["capabilities": receiveHere ? ["receive"] : []]) { [weak self] in self?.setMirrored { $0.receiveHere = oldValue } }
+            }
+        }
+    }
+
+    // ---- this Mac as a device ----------------------------------------------
+    // The app is a device `macos` of the account: «Получать сердечки» and
+    // «от кого угодно» live on the server and change from any app; the rest
+    // (sound, hearts, calm, the pause) stays on this Mac. Remembered per
+    // account as {uid, id}; without one (making it failed) the app is a plain
+    // socket with its local switches, as before.
+
+    /// This Mac's device id, for the account signed in.
+    var deviceID: String? {
+        guard let saved = defaults.dictionary(forKey: "device") as? [String: String],
+              let uid = auth.session?.uid, saved["uid"] == uid else { return nil }
+        return saved["id"]
+    }
+
+    private func remember(device id: String?) {
+        if let id, let uid = auth.session?.uid {
+            defaults.set(["uid": uid, "id": id], forKey: "device")
+        } else {
+            defaults.removeObject(forKey: "device")
+        }
+        stream.device = id
+    }
+
+    /// Set while the switches take the server's values: not sent back.
+    private var mirroring = false
+    /// 409 too_many_devices: not again until the next launch.
+    private var deviceRefused = false
+    private var makingDevice = false
+
+    private func setMirrored(_ change: (AppModel) -> Void) {
+        mirroring = true
+        change(self)
+        mirroring = false
+    }
+
+    /// Makes this Mac's device if there is none yet; true if it was made now.
+    @discardableResult
+    private func makeDeviceIfNeeded() async -> Bool {
+        guard signedIn, deviceID == nil, !deviceRefused, !makingDevice else { return false }
+        makingDevice = true
+        defer { makingDevice = false }
+        do {
+            let device = try await api.makeComputer(name: Host.current().localizedName ?? "Mac")
+            remember(device: device.id)
+            // Once: what was switched off here stays off.
+            var carry: [String: Any] = [:]
+            if !receiveHere { carry["capabilities"] = [String]() }
+            if !acceptAnyone { carry["accept_anyone"] = false }
+            if !carry.isEmpty { _ = try? await api.changeDevice(device.id, carry) }
+            return true
+        } catch APIError.status(409, _) {
+            deviceRefused = true
+        } catch {
+            // Plain socket for now; again at the next connect.
+        }
+        return false
+    }
+
+    /// The server's values of this Mac's switches, from its own entry.
+    private func mirror(_ devices: [Device]) {
+        guard let id = deviceID, let own = devices.first(where: { $0.id == id }) else { return }
+        mirror(own)
+    }
+
+    func mirror(_ own: Device) {
+        guard own.id == deviceID else { return }
+        setMirrored {
+            $0.receiveHere = own.receives
+            $0.acceptAnyone = own.accept_anyone ?? true
+        }
+    }
+
+    /// A switch changed here goes to the device; refused, it is put back.
+    private func saveToDevice(_ fields: [String: Any], revert: @escaping () -> Void) {
+        guard let id = deviceID else { return }
+        Task {
+            do {
+                mirror(try await api.changeDevice(id, fields))
+            } catch let error as APIError where error.status == 429 {
+                revert()
+                problem = error.localizedDescription
+            } catch {
+                revert()
+                problem = tr("Не получилось сохранить")
+            }
         }
     }
     /// "Кружки в меню": each circle with its name under it, not only on hover.
@@ -77,6 +171,8 @@ final class AppModel: ObservableObject {
     private func anyoneChanged() {
         guard stream.anyone != takesAnyone else { return }
         stream.anyone = takesAnyone
+        // A device's socket takes what the device says, not `?anyone=`.
+        guard stream.device == nil else { return }
         stream.restart()
     }
     /// When this Mac last sent a signal to anyone: one an hour.
@@ -130,6 +226,12 @@ final class AppModel: ObservableObject {
         stream.anyone = takesAnyone
         stream.onSignal = { [weak self] in self?.receive() }
         stream.onAuthLost = { [weak self] in self?.signOut() }
+        stream.onDeviceGone = { [weak self] in
+            // Removed from another app: made again, then the socket follows.
+            guard let self else { return }
+            self.remember(device: nil)
+            Task { if await self.makeDeviceIfNeeded() { self.stream.restart() } }
+        }
         stream.onOnline = { [weak self] up in self?.connectionChanged(up) }
         stream.onSync = { [weak self] in
             Task {
@@ -146,11 +248,21 @@ final class AppModel: ObservableObject {
             }
         }
 
-        if !defaults.bool(forKey: "loginItemSetUp") {
+        if !defaults.bool(forKey: "loginItemSetUp") && !Self.harness {
             defaults.set(true, forKey: "loginItemSetUp")
             try? SMAppService.mainApp.register()
         }
         launchAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    /// A debug run for screenshots or a live check: never a login item.
+    static var harness: Bool {
+        #if DEBUG
+        let env = ProcessInfo.processInfo.environment
+        return env["LOVEAROUND_SHOT"] != nil || env["LOVEAROUND_TEST_ID_TOKEN"] != nil
+        #else
+        return false
+        #endif
     }
 
     func start() {
@@ -158,9 +270,13 @@ final class AppModel: ObservableObject {
         signedIn = true
         email = session.email
         myUID = session.uid
-        // The stream reloads the contacts once it is connected.
-        stream.start()
+        stream.device = deviceID
         connectionChanged(online)
+        // The stream reloads the contacts once it is connected.
+        Task {
+            await makeDeviceIfNeeded()
+            stream.start()
+        }
     }
 
     func reload() async {
@@ -171,6 +287,12 @@ final class AppModel: ObservableObject {
             provider = auth.provider
             contacts = try await api.contacts()
             problem = nil
+            if deviceID == nil {
+                // Making it failed earlier: once more, then the socket is the device's.
+                if await makeDeviceIfNeeded() { stream.restart() }
+            } else if let devices = try? await api.devices() {
+                mirror(devices)
+            }
         } catch let error as AuthError where error.endsSession {
             signOut()
         } catch let error as APIError where error.status == 401 {
@@ -243,10 +365,15 @@ final class AppModel: ObservableObject {
                 signOut()
                 problem = tr("Нужно войти заново")
             } catch let error as APIError where error.status == 429 {
-                // Sent from another device this hour, at a time not known
-                // here: wait about an hour from now. Two minutes back, so the
-                // circle doesn't say "Улетело кому-то" for a signal sent elsewhere.
-                anyoneSentAt = Date().addingTimeInterval(-120)
+                // Sent from another device this hour. With retry_after the
+                // wait is exact; without it about an hour from now, two
+                // minutes back so the circle doesn't say "Улетело кому-то"
+                // for a signal sent elsewhere.
+                if case .limited(let wait?) = error {
+                    anyoneSentAt = Date().addingTimeInterval(-(3600 - min(wait, 3600)))
+                } else {
+                    anyoneSentAt = Date().addingTimeInterval(-120)
+                }
                 problem = nil
             } catch let error as APIError where error.status == 401 {
                 problem = error.localizedDescription
@@ -613,9 +740,29 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func signOut() {
+    /// `dropDevice`: this Mac's device goes too (not after deleting the
+    /// account, which took it already). Best effort, before the session goes.
+    func signOut(dropDevice: Bool = true) {
         stream.stop()
-        auth.signOut()
+        let device = deviceID
+        remember(device: nil)
+        if dropDevice, let device {
+            let auth = auth
+            let api = api
+            Task {
+                // At most a few seconds: the session must not outlive a quit.
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask { _ = try? await api.deleteDevice(device) }
+                    group.addTask { try? await Task.sleep(nanoseconds: 5_000_000_000) }
+                    await group.next()
+                    group.cancelAll()
+                }
+                // Signed in again meanwhile: that session stays.
+                if !signedIn { auth.signOut() }
+            }
+        } else {
+            auth.signOut()
+        }
         goingOffline?.cancel()
         offline = false
         createdDevice = nil
@@ -635,7 +782,7 @@ final class AppModel: ObservableObject {
         // Not carried over to an account made here next.
         pausedUntil = nil
         anyoneSentAt = nil
-        signOut()
+        signOut(dropDevice: false)
     }
 
     func setLaunchAtLogin(_ on: Bool) {

@@ -25,6 +25,12 @@ settings and moves the session over on the first launch.
   color, with a mix of hearts, hugs, cats, flowers and more floating up. The
   receiver never learns who sent it.
 - The popover and the windows follow the system's light or dark appearance (`Palette.swift`).
+- The app is a device `macos` of the account (made at the first connect,
+  remembered per account in `UserDefaults` "device", removed at sign-out): its
+  socket is `?device=<id>`, and «Получать сердечки» and «от кого угодно» live on
+  the server, sent with `PATCH /v1/devices/{id}` and read back at every sync, so
+  they change from any app. Sound, hearts, the calm mode and the pause stay on
+  this Mac. Without a device (making it failed) it is a plain socket, as before.
 - A contact's color is kept on the server with the contact, so every device
   and the Telegram bot show the same one; the user's own signal color lives in
   `UserDefaults` on this Mac only (see the API docs at [lovearound.me/docs](https://lovearound.me/docs)).
@@ -35,7 +41,7 @@ settings and moves the session over on the first launch.
 |---|---|
 | `Config.swift` | API base URL, Firebase web API key, site URL, URL scheme |
 | `Auth.swift` | Firebase Auth over REST: email+password, reset, token refresh, Google via the site |
-| `API.swift` | `/v1` client; retries once on 401 with a fresh token |
+| `API.swift` | `/v1` client; retries once on 401 with a fresh token; a 429 says how long to wait (`retry_after`) |
 | `Stream.swift` | `WS /v1/stream`, ping every 30 s, reconnect with 1→60 s backoff |
 | `Presenting.swift` | full screen or a mirrored display: incoming signals stay quiet |
 | `Overlay.swift` | one click-through window per screen, Core Animation glow + emoji |
@@ -44,7 +50,8 @@ settings and moves the session over on the first launch.
 | `Windows.swift` | the book and settings windows |
 | `Migration.swift` | settings and session from the old `app.needed.mac` |
 | `Updates.swift` | Sparkle: hourly check, background download, relaunch when the app isn't in use |
-| `Devices.swift`, `DeviceKinds.swift` | Settings → Устройства: every device in two groups, a card per kind (`PATCH /v1/devices/{id}`). Debug builds render it from a fixture: `LOVEAROUND_DEVICES_FIXTURE=… LOVEAROUND_SHOT=out.png` |
+| `Devices.swift`, `DeviceKinds.swift` | Settings → Устройства: every device in two groups, a card per kind (`PATCH /v1/devices/{id}`). Debug builds render it from a fixture: `LOVEAROUND_DEVICES_FIXTURE=… LOVEAROUND_SHOT=out.png` (`LOVEAROUND_DEVICES_OWN=<id>` marks this Mac) |
+| (debug only) | a live check with a test account, in a scratch session: `LOVEAROUND_TEST_ID_TOKEN=… LOVEAROUND_TEST_UID=… LOVEAROUND_TEST_STEPS=toggle,signout` |
 | `Views.swift`, `Palette.swift` | SwiftUI screens and the warm palette |
 
 ## Sign-in

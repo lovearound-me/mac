@@ -183,6 +183,8 @@
   "Скопировать свой Love ID": "Copia il tuo Love ID",
   "Скопировать ссылку": "Copia link",
   "Скопировать токен": "Copia il token",
+  "Слишком много попыток, попробуй через минуту": "Troppi tentativi, riprova tra un minuto",
+  "Слишком много попыток, попробуй через несколько минут": "Troppi tentativi, riprova tra qualche minuto",
   "Слишком много попыток, попробуй через час": "Troppi tentativi, riprova tra un’ora",
   "Слишком много попыток, попробуй чуть позже": "Troppi tentativi, riprova tra poco",
   "Смайликов за раз": "Emoji alla volta",
@@ -253,5 +255,6 @@
   "с": "Dalle",
   "сердечки приходят уведомлением": "i cuori arrivano come notifiche",
   "только свет": "solo luce",
-  "через телефон": "tramite il telefono"
+  "через телефон": "tramite il telefono",
+  "это устройство": "questo dispositivo"
 }
