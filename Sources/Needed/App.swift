@@ -193,6 +193,7 @@ final class StatusBar: NSObject, NSPopoverDelegate {
     func show() {
         guard let button = item.button else { return }
         if !popover.isShown {
+            model.readLaunchAtLogin()
             NSApp.activate(ignoringOtherApps: true)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         }

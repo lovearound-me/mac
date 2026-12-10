@@ -253,6 +253,11 @@ final class AppModel: ObservableObject {
             try? SMAppService.mainApp.register()
         }
         launchAtLogin = SMAppService.mainApp.status == .enabled
+        // Login Items can be changed in System Settings while the app runs.
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.readLaunchAtLogin() }
+        }
     }
 
     /// A debug run for screenshots or a live check: never a login item.
@@ -795,6 +800,14 @@ final class AppModel: ObservableObject {
         } catch {
             problem = tr("macOS не дал поменять автозапуск")
         }
+        // Switched off by hand in Login Items: only the person can switch it back on there.
+        if on && SMAppService.mainApp.status == .requiresApproval {
+            SMAppService.openSystemSettingsLoginItems()
+        }
+        readLaunchAtLogin()
+    }
+
+    func readLaunchAtLogin() {
         launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 

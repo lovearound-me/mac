@@ -67,6 +67,16 @@ struct MainView: View {
                 }
             }
 
+            // Not in screenshots: a harness run is never a login item.
+            if model.receiveHere && !model.launchAtLogin && !AppModel.harness {
+                Banner(symbol: "power", text: tr("Love Around не запускается при входе: после перезагрузки сердечки не придут, пока его не откроешь.")) {
+                    Button(tr("Включить")) { model.setLaunchAtLogin(true) }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(.link)
+                }
+            }
+
             CloseCircles()
 
             if model.contacts.isEmpty {
