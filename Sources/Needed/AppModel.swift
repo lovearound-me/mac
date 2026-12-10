@@ -119,11 +119,11 @@ final class AppModel: ObservableObject {
         do {
             let device = try await api.makeComputer(name: Host.current().localizedName ?? "Mac")
             remember(device: device.id)
-            // Once: what was switched off here stays off.
-            var carry: [String: Any] = [:]
+            // Once, the local switches: «от кого угодно» always, since a new
+            // device reads as off until it is set and the mirror would follow.
+            var carry: [String: Any] = ["accept_anyone": acceptAnyone]
             if !receiveHere { carry["capabilities"] = [String]() }
-            if !acceptAnyone { carry["accept_anyone"] = false }
-            if !carry.isEmpty { _ = try? await api.changeDevice(device.id, carry) }
+            if let changed = try? await api.changeDevice(device.id, carry) { mirror(changed) }
             return true
         } catch APIError.status(409, _) {
             deviceRefused = true
