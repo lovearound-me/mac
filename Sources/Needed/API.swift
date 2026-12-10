@@ -40,7 +40,7 @@ enum APIError: LocalizedError {
 
     /// A 13th close person: "Рядом" holds 12.
     var tooManyClose: Bool {
-        if case .status(409, "too many close") = self { return true }
+        if case .status(409, "too_many_close") = self { return true }
         return false
     }
 
@@ -50,9 +50,9 @@ enum APIError: LocalizedError {
     }
 
     var errorDescription: String? {
-        if case .status(400, "that is your own invite") = self { return tr("Это твоя собственная ссылка") }
-        if case .status(400, "not an invite code") = self { return tr("Не похоже на ссылку-приглашение") }
-        if case .status(400, "too many contacts") = self { return tr("В списке уже 200 человек") }
+        if case .status(400, "own_code") = self { return tr("Это твоя собственная ссылка") }
+        if case .status(400, "code") = self { return tr("Не похоже на ссылку-приглашение") }
+        if case .status(409, "book_full") = self { return tr("В списке уже 200 человек") }
         if tooManyClose { return tr("Рядом уже 12 человек: сначала убери кого-нибудь.") }
         switch status {
         case 401: return tr("Сервер не принял вход, попробуй чуть позже")
@@ -151,7 +151,8 @@ final class API {
             }
             guard (200..<300).contains(status) else {
                 let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-                throw APIError.status(status, json?["error"] as? String ?? "")
+                // `code` is for programs; `error` is the same in words and may change.
+                throw APIError.status(status, json?["code"] as? String ?? json?["error"] as? String ?? "")
             }
             return data
         }
