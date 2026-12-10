@@ -1,7 +1,7 @@
 import Foundation
 
 enum Config {
-    /// needed-server on Cloud Run (REST + WS /v1/stream).
+    /// needed-server: one machine behind Google's load balancer (REST + WS /v1/stream).
     static let apiBase = URL(string: "https://api.lovearound.me")!
     /// Firebase Web API key: public, identifies the project to Firebase Auth.
     static let firebaseAPIKey = "AIzaSyBZJfln_KXsxRxo3fvVaV1ePmiVUIn5YXY"

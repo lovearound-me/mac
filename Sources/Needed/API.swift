@@ -117,6 +117,8 @@ enum APIError: LocalizedError {
         if case .status(400, "own_code") = self { return tr("Это твоя собственная ссылка") }
         if case .status(400, "code") = self { return tr("Не похоже на ссылку-приглашение") }
         if case .status(409, "book_full") = self { return tr("В списке уже 200 человек") }
+        if case .status(409, "no_token") = self { return tr("Подключи заново по коду") }
+        if case .status(409, "too_many_devices") = self { return tr("Устройств уже много, отключи лишние") }
         if tooManyClose { return tr("Рядом уже 12 человек: сначала убери кого-нибудь.") }
         if case .limited(let wait) = self { return APIError.limitText(wait) }
         switch status {

@@ -567,6 +567,9 @@ private struct DeviceCard: View {
             do {
                 let token = try await model.api.newDeviceToken(device.id)
                 model.createdDevice = (device.name, token)
+            } catch let failure as APIError where failure.status == 409 || failure.status == 429 {
+                // no_token: paired by code, so a new token comes only with a new code.
+                error = failure.localizedDescription
             } catch {
                 self.error = tr("Не получилось, попробуй ещё раз")
             }
