@@ -22,12 +22,73 @@ struct Contact: Codable, Identifiable, Equatable {
     var isClose: Bool { close ?? false }
 }
 
-/// One of the user's own devices (a toy, a lamp, a board) with its own token.
-struct Device: Codable, Identifiable, Equatable {
+/// One of the places the user's hearts go: a phone, a watch, a computer,
+/// Telegram, a toy, a lamp, a board. Everything but id, name and capabilities
+/// is optional: a kind leaves out what it doesn't use, an older server all of it.
+struct Device: Decodable, Identifiable, Equatable {
     let id: String
-    let name: String
-    let capabilities: [String]
-    let last_seen_at: String?
+    var name: String
+    var capabilities: [String]
+    var last_seen_at: String?
+    var kind: String?
+    var online: Bool?
+    /// The most it may do; absent for a board made in an app.
+    var requested_capabilities: [String]?
+    var accept_anyone: Bool?
+    var quiet_hours: QuietHours?
+    var book: Book?
+    /// A phone's pause, set only on the phone.
+    var paused_until: String?
+    /// Telegram: the person blocked the bot.
+    var blocked: Bool?
+    /// "server" or "phone" (a Bluetooth toy the owner's phone talks for).
+    var link: String?
+    /// It said what it is made of; the rest of `about` is the phones' business.
+    var hasAbout = false
+
+    struct QuietHours: Codable, Equatable {
+        var from: String
+        var to: String
+        var tz: String?
+    }
+
+    /// Whom it sees from the book.
+    enum Book: Equatable {
+        case all, close
+        /// Picked one by one on a phone: shown, not changed here.
+        case chosen
+    }
+
+    private enum Keys: String, CodingKey {
+        case id, name, capabilities, last_seen_at, kind, online, requested_capabilities, accept_anyone,
+             quiet_hours, book, paused_until, blocked, link, about
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        capabilities = (try? c.decodeIfPresent([String].self, forKey: .capabilities)) ?? []
+        last_seen_at = try? c.decodeIfPresent(String.self, forKey: .last_seen_at)
+        kind = try? c.decodeIfPresent(String.self, forKey: .kind)
+        online = try? c.decodeIfPresent(Bool.self, forKey: .online)
+        requested_capabilities = try? c.decodeIfPresent([String].self, forKey: .requested_capabilities)
+        accept_anyone = try? c.decodeIfPresent(Bool.self, forKey: .accept_anyone)
+        quiet_hours = try? c.decodeIfPresent(QuietHours.self, forKey: .quiet_hours)
+        if (try? c.decodeIfPresent([String].self, forKey: .book)) != nil {
+            book = .chosen
+        } else {
+            switch try? c.decodeIfPresent(String.self, forKey: .book) {
+            case "close": book = .close
+            case "all": book = .all
+            default: book = nil
+            }
+        }
+        paused_until = try? c.decodeIfPresent(String.self, forKey: .paused_until)
+        blocked = try? c.decodeIfPresent(Bool.self, forKey: .blocked)
+        link = try? c.decodeIfPresent(String.self, forKey: .link)
+        hasAbout = c.contains(.about) && !((try? c.decodeNil(forKey: .about)) ?? true)
+    }
 }
 
 struct Me: Codable {
@@ -110,16 +171,28 @@ final class API {
     }
 
     func devices() async throws -> [Device] {
-        struct List: Codable { let devices: [Device] }
+        struct List: Decodable { let devices: [Device] }
         return try decode(List.self, try await request("GET", "v1/devices")).devices
     }
 
     /// The token comes back only here, once.
     func addDevice(name: String, capabilities: [String]) async throws -> (Device, String) {
-        struct Created: Codable { let device: Device; let token: String }
+        struct Created: Decodable { let device: Device; let token: String }
         let body: [String: Any] = ["name": name, "kind": "custom", "capabilities": capabilities]
         let created = try decode(Created.self, try await request("POST", "v1/devices", body: body))
         return (created.device, created.token)
+    }
+
+    /// `fields`: name, capabilities, accept_anyone, quiet_hours (NSNull for none),
+    /// tz, book. The answer is the device as it is now.
+    func changeDevice(_ id: String, _ fields: [String: Any]) async throws -> Device {
+        try decode(Device.self, try await request("PATCH", "v1/devices/\(id)", body: fields))
+    }
+
+    /// A board's new token, shown once; the old one stops working at once.
+    func newDeviceToken(_ id: String) async throws -> String {
+        struct Token: Codable { let token: String }
+        return try decode(Token.self, try await request("POST", "v1/devices/\(id)/token")).token
     }
 
     func deleteDevice(_ id: String) async throws {

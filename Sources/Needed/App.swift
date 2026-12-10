@@ -6,6 +6,15 @@ enum NeededApp {
     @MainActor
     static func main() {
         let app = NSApplication.shared
+        #if DEBUG
+        if DevicesShot.wanted {
+            let shot = DevicesShot()
+            app.delegate = shot
+            app.setActivationPolicy(.accessory)
+            app.run()
+            return
+        }
+        #endif
         let delegate = AppDelegate()
         app.delegate = delegate
         // Menu bar only: no Dock icon, no main window (also LSUIElement in Info.plist).

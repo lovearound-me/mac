@@ -44,6 +44,7 @@ settings and moves the session over on the first launch.
 | `Windows.swift` | the book and settings windows |
 | `Migration.swift` | settings and session from the old `app.needed.mac` |
 | `Updates.swift` | Sparkle: hourly check, background download, relaunch when the app isn't in use |
+| `Devices.swift`, `DeviceKinds.swift` | Settings → Устройства: every device in two groups, a card per kind (`PATCH /v1/devices/{id}`). Debug builds render it from a fixture: `LOVEAROUND_DEVICES_FIXTURE=… LOVEAROUND_SHOT=out.png` |
 | `Views.swift`, `Palette.swift` | SwiftUI screens and the warm palette |
 
 ## Sign-in
