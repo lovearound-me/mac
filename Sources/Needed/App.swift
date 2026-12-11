@@ -149,7 +149,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let updateFirst = Crash.takeUpdateFirst()
         if !AppModel.harness { updates = Updates() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Crash.lived) { Crash.markLived() }
         status = StatusBar(model: model)
         status.onCheckUpdates = { [weak self] in self?.updates?.checkNow() }
         windows = Windows(model: model)
@@ -179,6 +181,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in AppExit.reason = "log out, restart or shut down" }
         }
 
+        // The last start ended early: a fixed build, if there is one, before
+        // the network and anything else that could crash again.
+        if updateFirst, let updates {
+            updates.firstAfterCrash { [weak self] in self?.start() }
+        } else {
+            start()
+        }
+    }
+
+    /// The network, and what the person sees first.
+    private func start() {
         model.start()
         #if DEBUG
         // Live check: LOVEAROUND_TEST_STEPS="toggle,signout" after the start.

@@ -27,6 +27,13 @@ import MetricKit
 ///   updater, no login item, no watchdog.
 /// - Loop guard: 3 crashes within 10 minutes and the window has no «Запустить
 ///   снова». macOS never restarts a login item that crashed, so nothing else respawns it.
+/// - A start that ended early (in its first two minutes: a crash, or a kill
+///   no handler sees) makes the next normal start look for an update before
+///   it starts (`Updates.firstAfterCrash`), so a build that crashes is
+///   replaced without a download by hand. No file of its own: this run's
+///   marker is made at start, and `markLived()` moves its modification time
+///   on after two minutes, so a marker left behind whose modification time is
+///   under two minutes from its creation is a start that didn't live.
 /// - MetricKit's crash diagnostics, when macOS hands them over at a later
 ///   launch, go into the log as an extra source of the backtrace; the report
 ///   also carries macOS's own crash report from ~/Library/Logs/DiagnosticReports.
@@ -50,6 +57,9 @@ enum Crash {
     private static let timesKey = "crashTimes"
     static let loopCount = 3
     static let loopWindow: TimeInterval = 600
+    /// How long a start must run to count as one that lived.
+    static let lived: TimeInterval = 120
+    private static let updateFirstKey = "updateFirstAfterEarlyEnd"
 
     /// The app's own end of the watchdog's pipe: open as long as the app runs.
     private static var watchdogPipe: FileHandle?
@@ -80,9 +90,44 @@ enum Crash {
         where name.hasPrefix("crash-") && name.hasSuffix(".pending") {
             let pid = Int32(name.dropFirst(6).dropLast(8)) ?? 0
             if pid != getpid() && (pid <= 0 || kill(pid, 0) != 0) {
-                try? fm.removeItem(at: Paths.support.appendingPathComponent(name))
+                let url = Paths.support.appendingPathComponent(name)
+                // Killed by something no handler sees (SIGKILL, a force quit).
+                noteIfEndedEarly(url, what: "run \(pid) ended without a trace")
+                try? fm.removeItem(at: url)
             }
         }
+    }
+
+    // ---- a start that ended early ---------------------------------------------
+
+    /// Two minutes into a run: its marker's modification time moves on, so
+    /// the run counts as one that lived if the marker is ever left behind.
+    static func markLived() {
+        do {
+            try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: pending.path)
+        } catch {
+            Log.error("crash", "could not mark this start as lived: \(Log.describe(error))")
+        }
+    }
+
+    /// A marker left behind by a start that ended within two minutes: the
+    /// next normal start updates first. Kept in the settings, so it survives
+    /// the crash window's own run, which takes the marker.
+    private static func noteIfEndedEarly(_ url: URL, what: String) {
+        guard let values = try? url.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey]),
+              let born = values.creationDate, let ended = values.contentModificationDate else { return }
+        guard ended.timeIntervalSince(born) < lived else { return }
+        Log.error("crash", "\(what) within \(Int(lived)) s of its start: the next start looks for an update first")
+        UserDefaults.standard.set(true, forKey: updateFirstKey)
+    }
+
+    /// For a normal start: whether to look for an update before anything
+    /// else. Taken once.
+    static func takeUpdateFirst() -> Bool {
+        let defaults = UserDefaults.standard
+        guard defaults.bool(forKey: updateFirstKey) else { return false }
+        defaults.removeObject(forKey: updateFirstKey)
+        return true
     }
 
     /// An Objective-C exception about to end the process: its name, reason
@@ -136,6 +181,7 @@ enum Crash {
         guard fm.fileExists(atPath: marker.path) else { return nil }
         let text = (try? String(contentsOf: marker, encoding: .utf8)) ?? ""
         let at = (try? marker.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
+        noteIfEndedEarly(marker, what: "the previous run crashed")
         try? fm.removeItem(at: last)
         if (try? fm.moveItem(at: marker, to: last)) == nil {
             try? fm.removeItem(at: marker)

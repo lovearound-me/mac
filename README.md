@@ -49,7 +49,7 @@ settings and moves the session over on the first launch.
 | `App.swift` | entry point, status item, popover and its right-click menu |
 | `Windows.swift` | the book and settings windows |
 | `Migration.swift` | settings and session from the old `app.needed.mac` |
-| `Updates.swift` | Sparkle: hourly check, background download, relaunch when the app isn't in use |
+| `Updates.swift` | Sparkle: a check 15 s after the start and hourly, background download, relaunch when the app isn't in use; after an early end, update first |
 | `Devices.swift`, `DeviceKinds.swift` | Settings → Устройства: every device in two groups, a card per kind (`PATCH /v1/devices/{id}`). Debug builds render it from a fixture: `LOVEAROUND_DEVICES_FIXTURE=… LOVEAROUND_SHOT=out.png` (`LOVEAROUND_DEVICES_OWN=<id>` marks this Mac) |
 | (debug only) | a live check with a test account, in a scratch session: `LOVEAROUND_TEST_ID_TOKEN=… LOVEAROUND_TEST_UID=… LOVEAROUND_TEST_STEPS=toggle,signout` |
 | `Views.swift`, `Palette.swift` | SwiftUI screens and the warm palette |
@@ -161,7 +161,14 @@ copies `Sparkle.framework` into `Contents/Frameworks`. The app reads
 `CFBundleVersion` (100 + the commit count of this repository; the version is
 `0.2.<count>`, and the 0.1.x builds, up to build 92, came from the old shared
 repository) in the background and installs it as
-soon as the app isn't the active one, then relaunches.
+soon as the app isn't the active one, then relaunches. The first check is
+15 seconds after the start. After a start that ended early (a crash, or a
+kill no handler sees, within its first two minutes: `Crash.noteIfEndedEarly`
+reads the crash marker's creation and modification times, and `markLived()`
+moves the latter on at two minutes) the next start looks for an update before
+the network (`Updates.firstAfterCrash`, before `model.start()`) and installs a
+build it finds at once, so a build that crashes is replaced without a download
+by hand. It holds the start for 8 seconds at most when there is nothing new.
 
 `build.sh` writes `dist/LoveAround.version` (build number, version and
 `notarized` / `signed` / `adhoc`) next to the dmg. Test builds go with
