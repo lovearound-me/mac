@@ -67,12 +67,16 @@ final class Auth {
             return
         }
         #endif
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(Migration.supportFolder, isDirectory: true)
+        // Paths.support: a scratch folder in a debug test run, so it starts signed out.
+        let dir = Paths.support
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         file = dir.appendingPathComponent("session.json")
         if let data = try? Data(contentsOf: file) {
-            session = try? JSONDecoder().decode(Session.self, from: data)
+            do {
+                session = try JSONDecoder().decode(Session.self, from: data)
+            } catch {
+                Log.error("auth", "session.json unreadable: \(Log.describe(error)); signed out")
+            }
         }
     }
 
@@ -92,6 +96,17 @@ final class Auth {
 
     private func refresh() async throws -> String {
         guard let session else { throw AuthError.signedOut }
+        do {
+            let token = try await refresh(session)
+            Log.info("auth", "token refreshed")
+            return token
+        } catch {
+            Log.error("auth", "token refresh failed: \(Log.describe(error))" + ((error as? AuthError)?.endsSession == true ? ", the session is over" : ""))
+            throw error
+        }
+    }
+
+    private func refresh(_ session: Session) async throws -> String {
         var req = URLRequest(url: URL(string: "https://securetoken.googleapis.com/v1/token?key=\(Config.firebaseAPIKey)")!)
         req.httpMethod = "POST"
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -133,7 +148,10 @@ final class Auth {
     /// The page that signs in (Apple, Google or email) and returns to
     /// lovearound://signin, with the session sealed to our one-time key.
     func signInURL() -> URL {
-        if let pending { return pending.url }
+        if let pending {
+            Log.info("signin", "the page asked before is still unanswered: opening it again")
+            return pending.url
+        }
         let state = UUID().uuidString
         let key = SignInKey()
         let url = URL(string: "\(Config.site)/signin?state=\(state)&key=\(key.publicKey)")!
@@ -149,9 +167,20 @@ final class Auth {
         let q = Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { a, _ in a })
         // The state proves the callback answers our own request, so a crafted
         // link cannot sign the app into someone else's account.
-        guard let pending, q["state"] == pending.state else { throw AuthError.server("BAD_CALLBACK") }
+        guard let pending else {
+            Log.error("signin", "callback without a sign-in asked from this run (BAD_CALLBACK)")
+            throw AuthError.server("BAD_CALLBACK")
+        }
+        guard q["state"] == pending.state else {
+            Log.error("signin", "callback with another state (BAD_CALLBACK)")
+            throw AuthError.server("BAD_CALLBACK")
+        }
         guard let sealed = pending.key.open(epk: q["epk"] ?? "", box: q["box"] ?? "", state: pending.state),
-              !sealed.uid.isEmpty, !sealed.rt.isEmpty else { throw AuthError.server("BAD_CALLBACK") }
+              !sealed.uid.isEmpty, !sealed.rt.isEmpty else {
+            Log.error("signin", "the box didn't open (epk \(q["epk"]?.isEmpty == false ? "present" : "missing"), box \(q["box"]?.isEmpty == false ? "present" : "missing")) (BAD_CALLBACK)")
+            throw AuthError.server("BAD_CALLBACK")
+        }
+        Log.info("signin", "box opened: uid \(sealed.uid), email \(sealed.email ?? "-")")
         self.pending = nil
         adopt(Session(uid: sealed.uid, email: sealed.email, refreshToken: sealed.rt))
         _ = try await token(forceRefresh: true)
@@ -160,6 +189,7 @@ final class Auth {
     // ---- session ------------------------------------------------------------
 
     func signOut() {
+        Log.info("auth", "session removed")
         session = nil
         idToken = nil
         expiresAt = .distantPast
@@ -179,23 +209,40 @@ final class Auth {
         guard let session, let data = try? JSONEncoder().encode(session) else { return }
         let temp = file.deletingLastPathComponent().appendingPathComponent(".session-\(UUID().uuidString).json")
         let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
-        guard fd >= 0 else { return }
+        guard fd >= 0 else {
+            Log.error("auth", "session not saved: open failed, errno \(errno)")
+            return
+        }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         let written = (try? handle.write(contentsOf: data)) != nil
         try? handle.close()
         if !written || rename(temp.path, file.path) != 0 {
+            Log.error("auth", "session not saved: \(written ? "rename failed, errno \(errno)" : "write failed")")
             try? FileManager.default.removeItem(at: temp)
         }
     }
 
+    /// securetoken.googleapis.com: logged by host and path only (the URL carries the API key).
     private static func call(_ req: URLRequest) async throws -> [String: Any] {
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let started = Date()
+        let what = "POST \(req.url?.host ?? "-")\(req.url?.path ?? "")"
+        let ms = { Int(Date().timeIntervalSince(started) * 1000) }
+        let data: Data, resp: URLResponse
+        do {
+            (data, resp) = try await URLSession.shared.data(for: req)
+        } catch {
+            Log.error("api", "\(what) → \(Log.describe(error)), \(ms()) ms")
+            throw error
+        }
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             let error = json["error"] as? [String: Any]
-            throw AuthError.server(error?["message"] as? String ?? "HTTP_\(status)")
+            let code = error?["message"] as? String ?? "HTTP_\(status)"
+            Log.error("api", "\(what) → \(status) \(code.components(separatedBy: " ").first ?? code), \(ms()) ms")
+            throw AuthError.server(code)
         }
+        Log.info("api", "\(what) → \(status), \(ms()) ms")
         return json
     }
 }

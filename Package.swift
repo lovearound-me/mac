@@ -8,9 +8,11 @@ let package = Package(
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.4")
     ],
     targets: [
+        // The signal handlers: C, so they do only async-signal-safe work (Crash.swift).
+        .target(name: "CrashGuard", path: "Sources/CrashGuard"),
         .executableTarget(
             name: "Needed",
-            dependencies: [.product(name: "Sparkle", package: "Sparkle")],
+            dependencies: ["CrashGuard", .product(name: "Sparkle", package: "Sparkle")],
             path: "Sources/Needed",
             // build.sh puts Sparkle.framework in Contents/Frameworks.
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]

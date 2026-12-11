@@ -30,14 +30,19 @@ final class Strings {
     @MainActor
     static func choose(_ code: String) {
         guard code != (UserDefaults.standard.string(forKey: defaultsKey) ?? "") else { return }
+        Log.info("settings", "language = \(code.isEmpty ? "as the system" : code): starting again")
         UserDefaults.standard.set(code, forKey: defaultsKey)
         UserDefaults.standard.synchronize()
         let relaunch = Process()
         relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
         relaunch.arguments = ["-c", "while kill -0 \(ProcessInfo.processInfo.processIdentifier) 2>/dev/null; do sleep 0.1; done; "
             + "open \"$0\" --args --settings", Bundle.main.bundlePath]
-        try? relaunch.run()
-        NSApp.terminate(nil)
+        do {
+            try relaunch.run()
+        } catch {
+            Log.error("settings", "could not start again in the new language: \(Log.describe(error))")
+        }
+        AppExit.quit("language changed, starting again")
     }
 
     /// Started again by `choose`: Settings open on the tab with the language.

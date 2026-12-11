@@ -53,6 +53,53 @@ settings and moves the session over on the first launch.
 | `Devices.swift`, `DeviceKinds.swift` | Settings → Устройства: every device in two groups, a card per kind (`PATCH /v1/devices/{id}`). Debug builds render it from a fixture: `LOVEAROUND_DEVICES_FIXTURE=… LOVEAROUND_SHOT=out.png` (`LOVEAROUND_DEVICES_OWN=<id>` marks this Mac) |
 | (debug only) | a live check with a test account, in a scratch session: `LOVEAROUND_TEST_ID_TOKEN=… LOVEAROUND_TEST_UID=… LOVEAROUND_TEST_STEPS=toggle,signout` |
 | `Views.swift`, `Palette.swift` | SwiftUI screens and the warm palette |
+| `Log.swift` | the log file (below) and `Paths` |
+| `Crash.swift`, `Sources/CrashGuard/` | the crash handlers, the watchdog, `--crashed`, the loop guard, MetricKit |
+| `Report.swift`, `SupportViews.swift` | the report for support, the crash window, «Сообщить о проблеме…» |
+| (debug only) | a crash on purpose: `LOVEAROUND_TEST_CRASH=panic\|signal\|exception` (in a scratch folder, `LOVEAROUND_TEST_DIR=…` to pick it); screenshots of the new windows: `LOVEAROUND_SHOT_VIEW=crash\|crash-loop\|crash-earlier\|report\|signin\|footer LOVEAROUND_SHOT=out.png` |
+
+## Logs, crashes and the report for support
+
+- **Log:** `~/Library/Logs/Love Around/log.txt` (the app isn't sandboxed;
+  Console.app lists the folder under Log Reports). One line per event, written
+  with one `write(2)` as it happens, so a crash keeps the tail: local time
+  with its UTC offset, pid, thread, area, text. At 512 KB `log.txt` becomes
+  `log.1.txt` (one older file, ~1 MB in all); at start, log files not written
+  for 14 days are deleted, and the log says so. What is logged: start (version,
+  macOS, arch, args), the exit and why, start at login, sign-in steps and
+  sign-out, token refreshes, every API call (method, path, status, code, ms),
+  the stream (connect, ready, disconnect and why, reconnect delay), signals
+  sent and received (shown, or why not), contacts and devices by id, the
+  pause, every setting, updates, links and how they came, windows. Never:
+  tokens, Authorization headers, bodies, invite codes past 3 characters,
+  contact names (their length only). Email and uid are there: support needs them.
+  The app had no os_log before, so there is no Logger mirror.
+- **Crashes:** signal handlers in C (`Sources/CrashGuard`, async-signal-safe
+  only: `write(2)` the reason and raw backtrace to the log and to a crash
+  marker opened at start, `rename` the marker into place, die of the same
+  signal so macOS still writes its crash report) for SIGABRT, SIGSEGV, SIGBUS,
+  SIGILL, SIGTRAP (Swift's fatalError, force unwrap) and SIGFPE;
+  `NSSetUncaughtExceptionHandler`, plus `NSApplicationCrashOnExceptions` and
+  `LoveAroundApplication.reportException`, so an exception in AppKit's run loop
+  is logged and ends the app instead of being swallowed. The window is not
+  opened from the handler (fork/exec in a crashed process can hang on a lock):
+  a watchdog started at launch, `/bin/sh` blocked on a pipe from the app,
+  notices the app is gone and, only if the marker is there, runs
+  `open -n "Love Around.app" --args --crashed`. A clean quit, an update or a
+  force quit leave no marker. `--crashed` shows only the crash window: no
+  menu bar item, no network, no updater, no login item. Without the watchdog
+  the next launch finds the marker and shows «…неожиданно закрылся в прошлый
+  раз». After 3 crashes in 10 minutes the window has no «Запустить снова».
+  MetricKit's crash diagnostics, when macOS delivers them, go into the log.
+- **Report:** «Скопировать отчёт» (crash window, «Сообщить о проблеме…», the
+  menu, the settings footer, the sign-in failure block) writes
+  `LoveAround-YYYY-MM-DD-HHMM.txt` to the temporary folder: version, macOS,
+  arch, locale, time, account email and uid, the person's text, the crash,
+  `log.1.txt`, `log.txt`, and for a crash macOS's own report from
+  `~/Library/Logs/DiagnosticReports`. It goes on the clipboard as a file
+  (`NSPasteboard.writeObjects([url])`), so ⌘V in Telegram attaches it;
+  «Написать в поддержку» also opens https://t.me/LoveAroundHelpBot. Reports
+  older than a day are deleted at start.
 
 ## Sign-in
 

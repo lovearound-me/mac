@@ -890,6 +890,7 @@ struct PersonPage: View {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 if status == .saved { status = .idle }
             } catch {
+                Log.error("book", "\(current.id): not saved: \(Log.describe(error))")
                 self.error = tr("Не получилось сохранить")
                 status = .idle
             }
@@ -904,6 +905,7 @@ struct PersonPage: View {
                 try await model.remove(current)
                 selection.id = nil
             } catch {
+                Log.error("book", "\(current.id): not removed: \(Log.describe(error))")
                 self.error = tr("Не получилось удалить")
             }
         }
@@ -953,6 +955,7 @@ struct Avatar: View {
 
 struct SignInView: View {
     @EnvironmentObject var model: AppModel
+    @StateObject private var notice = NoticeState()
 
     var body: some View {
         VStack(spacing: 14) {
@@ -1007,16 +1010,22 @@ struct SignInView: View {
             Divider()
             HStack {
                 Spacer()
-                Button(tr("Закрыть")) { NSApp.terminate(nil) }
+                Button(tr("Закрыть")) { AppExit.quit("«Закрыть» on the sign-in screen") }
                     .buttonStyle(.plain)
             }
             .font(.system(size: 12.5))
             .foregroundColor(.muted)
+
+            if let text = notice.text {
+                CopiedNotice(text: text)
+            }
         }
     }
 
     @ViewBuilder private var errorLine: some View {
-        if let text = model.problem {
+        if let reason = model.signInFailure {
+            failureBlock(reason)
+        } else if let text = model.problem {
             Label(text, systemImage: "exclamationmark.circle.fill")
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundColor(.danger)
@@ -1024,6 +1033,35 @@ struct SignInView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .center)
         }
+    }
+}
+
+extension SignInView {
+    /// Popover.dc.html: signing in didn't finish, why, and two ways to tell us.
+    private func failureBlock(_ reason: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 7) {
+                Image(systemName: "exclamationmark.circle.fill").foregroundColor(.danger)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tr("Вход не завершился"))
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(.danger)
+                    Text(reason + " " + tr("Нажми «Войти через браузер» ещё раз; не выйдет — напиши нам, разберёмся."))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            HStack(spacing: 8) {
+                Button(tr("Написать нам")) { notice.copyReport(toSupport: true) }
+                    .buttonStyle(SmallButton())
+                Button(tr("Скопировать отчёт")) { notice.copyReport(toSupport: false) }
+                    .buttonStyle(SmallButton())
+            }
+        }
+        .font(.system(size: 12.5))
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 11).fill(Color.dangerSoft))
+        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Color.danger.opacity(0.3)))
     }
 }
 
@@ -1189,7 +1227,10 @@ struct ContactForm: View {
             switch mode {
             case .add(let invite):
                 // Copied from a message a moment ago: no need to paste it.
-                if let invite = invite ?? model.pastedInvite { link = "\(Config.site)/i/\(invite)" }
+                if let invite = invite ?? model.pastedInvite {
+                    Log.info("contacts", "the add form starts with the invite \(Log.code(invite))")
+                    link = "\(Config.site)/i/\(invite)"
+                }
                 color = model.freeColor
                 close = model.newContactIsClose
             case .edit(let contact):
@@ -1317,6 +1358,7 @@ struct ContactForm: View {
                     saved = false
                 }
             } catch {
+                Log.error("contacts", "the form's save failed: \(Log.describe(error))")
                 self.error = error.localizedDescription
             }
             busy = false
@@ -1354,10 +1396,13 @@ struct SettingsView: View {
             case .devices: DevicesView()
             case .account: account
             }
+
+            SettingsFooter()
+                .padding(.top, 4)
         }
         .padding(.horizontal, 20)
         .padding(.top, 8)
-        .padding(.bottom, 20)
+        .padding(.bottom, 14)
         .frame(width: 420, alignment: .topLeading)
         .fixedSize(horizontal: false, vertical: true)
         .background(Color.paper)
@@ -1564,12 +1609,6 @@ struct SettingsView: View {
             .labelsHidden()
             .fixedSize()
         }
-
-        Text("Love Around \(model.version)")
-            .font(.system(size: 11.5))
-            .foregroundColor(.faint)
-            .frame(maxWidth: .infinity)
-            .textSelection(.enabled)
     }
 
     private var emojiStep: Binding<Double> {
@@ -1595,6 +1634,54 @@ struct SettingsView: View {
                 self.error = error.localizedDescription
             }
         }
+    }
+}
+
+/// The bottom of every settings tab: «Love Around <version> · Скопировать
+/// отчёт для поддержки · Открыть папку с логом», on two lines when one is too narrow.
+struct SettingsFooter: View {
+    @EnvironmentObject var model: AppModel
+    @StateObject private var notice = NoticeState()
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 5) {
+                    version
+                    Text("·")
+                    links
+                }
+                VStack(spacing: 3) {
+                    version
+                    HStack(spacing: 5) { links }
+                }
+            }
+            .font(.system(size: 11.5))
+            .foregroundColor(.faint)
+            .frame(maxWidth: .infinity)
+            if let text = notice.text {
+                CopiedNotice(text: text)
+            }
+        }
+    }
+
+    private var version: some View {
+        Text("Love Around \(model.version)").textSelection(.enabled).fixedSize()
+    }
+
+    @ViewBuilder private var links: some View {
+        Button(tr("Скопировать отчёт для поддержки")) {
+            Log.info("report", "copy asked from Settings")
+            notice.copyReport(toSupport: false)
+        }
+        .buttonStyle(.plain)
+        .foregroundColor(.link)
+        .fixedSize()
+        Text("·")
+        Button(tr("Открыть папку с логом")) { Report.revealLog() }
+            .buttonStyle(.plain)
+            .foregroundColor(.link)
+            .fixedSize()
     }
 }
 

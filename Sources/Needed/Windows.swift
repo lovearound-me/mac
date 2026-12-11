@@ -9,6 +9,8 @@ final class Windows {
     private let model: AppModel
     private var settings: NSWindow?
     private var book: NSWindow?
+    private var report: NSWindow?
+    private var crash: NSWindow?
     /// The contact the book shows, set from outside ("Изменить" in the menu).
     private let bookSelection = BookSelection()
 
@@ -20,6 +22,35 @@ final class Windows {
     func closeAll() {
         settings?.close()
         book?.close()
+    }
+
+    /// «Сообщить о проблеме…»: the text field starts empty each time.
+    func showReport() {
+        report?.close()
+        let window = SupportWindow.make(title: tr("Сообщить о проблеме"), autosave: "Report", content: ReportProblemView())
+        watch(window, "report")
+        report = window
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    /// The crash the watchdog couldn't show right after it: «…в прошлый раз».
+    /// The app runs again already, so there is no «Запустить снова».
+    func showCrash(_ record: Crash.Record) {
+        let window = SupportWindow.make(title: "Love Around", autosave: nil, content: CrashView(
+            crash: record, earlier: true, canRelaunch: false, relaunch: {},
+            close: { [weak self] in self?.crash?.close() }))
+        watch(window, "crash")
+        crash = window
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func watch(_ window: NSWindow, _ name: String) {
+        Log.info("ui", "\(name) window opened")
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in
+            Log.info("ui", "\(name) window closed")
+        }
     }
 
     func showSettings() {
@@ -56,6 +87,7 @@ final class Windows {
             window.setContentSize(hosting.view.fittingSize)
             window.center()
             window.setFrameAutosaveName(autosave)
+            watch(window, autosave.lowercased())
             return window
         }()
         NSApp.activate(ignoringOtherApps: true)

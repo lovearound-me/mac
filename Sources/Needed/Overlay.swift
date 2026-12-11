@@ -25,6 +25,7 @@ final class Overlay {
         hide?.cancel()
         windows.forEach { $0.window.orderOut(nil) }
         windows = NSScreen.screens.map { ($0.window(), $0) }
+        Log.info("overlay", "\(windows.count) screen(s)")
     }
 
     /// What floats up with every signal, all mixed: hearts among hugs, cats

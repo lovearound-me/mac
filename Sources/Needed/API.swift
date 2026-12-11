@@ -214,7 +214,7 @@ final class API {
         let body: [String: Any] = ["kind": "macos", "name": name, "capabilities": ["receive"]]
         let data = try await request("POST", "v1/devices", body: body)
         struct Wrapped: Decodable { let device: Device }
-        if let wrapped = try? decode(Wrapped.self, data) { return wrapped.device }
+        if let wrapped = try? JSONDecoder().decode(Wrapped.self, from: data) { return wrapped.device }
         return try decode(Device.self, data)
     }
 
@@ -226,7 +226,21 @@ final class API {
         _ = try await request("DELETE", "v1/me")
     }
 
+    /// Every call leaves one line: method, path, status, the error's code, time taken. Never the body.
     private func request(_ method: String, _ path: String, body: [String: Any]? = nil) async throws -> Data {
+        let started = Date()
+        let ms = { Int(Date().timeIntervalSince(started) * 1000) }
+        do {
+            let (data, status) = try await send(method, path, body: body)
+            Log.info("api", "\(method) \(path) → \(status), \(ms()) ms")
+            return data
+        } catch {
+            Log.error("api", "\(method) \(path) → \(Log.describe(error)), \(ms()) ms")
+            throw error
+        }
+    }
+
+    private func send(_ method: String, _ path: String, body: [String: Any]?) async throws -> (Data, Int) {
         for attempt in 0..<2 {
             var req = URLRequest(url: Config.apiBase.appendingPathComponent(path))
             req.httpMethod = method
@@ -243,6 +257,7 @@ final class API {
             // the session is kept: Firebase has just renewed it, so the fault
             // is on the server's side, and signing out would not mend it.
             if status == 401 && attempt == 0 {
+                Log.info("api", "\(method) \(path) → 401: once more with a fresh token")
                 continue
             }
             guard (200..<300).contains(status) else {
@@ -255,12 +270,17 @@ final class API {
                 // `code` is for programs; `error` is the same in words and may change.
                 throw APIError.status(status, json?["code"] as? String ?? json?["error"] as? String ?? "")
             }
-            return data
+            return (data, status)
         }
         throw APIError.status(401, "unauthorized")
     }
 
     private func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
-        try JSONDecoder().decode(type, from: data)
+        do {
+            return try JSONDecoder().decode(type, from: data)
+        } catch {
+            Log.error("api", "the answer didn't decode as \(T.self): \(Log.describe(error))")
+            throw error
+        }
     }
 }

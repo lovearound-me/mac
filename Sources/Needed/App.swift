@@ -1,11 +1,22 @@
 import AppKit
+import MachO
 import SwiftUI
 
 @main
 enum NeededApp {
     @MainActor
     static func main() {
-        let app = NSApplication.shared
+        // Before anything else, so even a crash while starting is caught and logged.
+        let crashed = Crash.crashedMode
+        Crash.install(watchdog: !crashed && !Self.quietRun)
+        logStart(crashed: crashed)
+        let previous = Crash.takeMarker()
+        Crash.removePending(all: true)
+        LogFile.shared.cleanUp()
+        Report.cleanUp()
+
+        // The first touch of NSApplication.shared: the app is our subclass.
+        let app = LoveAroundApplication.shared
         #if DEBUG
         if DevicesShot.wanted {
             let shot = DevicesShot()
@@ -15,7 +26,16 @@ enum NeededApp {
             return
         }
         #endif
-        let delegate = AppDelegate()
+        if crashed {
+            // Only the crash window: no menu bar item, no network, no updater.
+            let delegate = CrashedDelegate(crash: previous ?? Crash.lastRecord())
+            app.delegate = delegate
+            app.setActivationPolicy(.accessory)
+            app.mainMenu = mainMenu(nil)
+            app.run()
+            return
+        }
+        let delegate = AppDelegate(previousCrash: previous)
         app.delegate = delegate
         // Menu bar only: no Dock icon, no main window (also LSUIElement in Info.plist).
         app.setActivationPolicy(.accessory)
@@ -23,10 +43,32 @@ enum NeededApp {
         app.run()
     }
 
+    /// A screenshot or a live check (debug): no watchdog, nothing to show after.
+    @MainActor private static var quietRun: Bool {
+        #if DEBUG
+        return DevicesShot.wanted || ProcessInfo.processInfo.environment["LOVEAROUND_TEST_ID_TOKEN"] != nil
+        #else
+        return false
+        #endif
+    }
+
+    /// The first line of every run: what runs, where, and how it was started.
+    private static func logStart(crashed: Bool) {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let version = info["CFBundleShortVersionString"] as? String ?? "dev"
+        let build = info["CFBundleVersion"] as? String ?? "-"
+        let slide = _dyld_get_image_vmaddr_slide(0)
+        let base = _dyld_get_image_header(0).map { UInt(bitPattern: $0) } ?? 0
+        Log.info("app", "start Love Around \(version) (build \(build))\(crashed ? ", crash window only" : ""); "
+            + "macOS \(System.osVersion), \(System.model), \(System.arch); language \(Strings.shared.lang), locale \(Locale.current.identifier); "
+            + "args \(CommandLine.arguments.dropFirst().joined(separator: " ")); "
+            + "image base 0x\(String(base, radix: 16)) slide 0x\(String(slide, radix: 16)); \(Bundle.main.bundlePath)")
+    }
+
     /// Never shown (accessory apps have no menu bar), but ⌘X/⌘C/⌘V/⌘A/⌘Z in
     /// text fields, ⌘, and ⌘W are this menu's key equivalents: without it they
     /// do nothing.
-    private static func mainMenu(_ delegate: AppDelegate) -> NSMenu {
+    private static func mainMenu(_ delegate: AppDelegate?) -> NSMenu {
         let edit = NSMenu(title: tr("Правка"))
         edit.addItem(withTitle: tr("Отменить"), action: Selector(("undo:")), keyEquivalent: "z")
         edit.addItem(withTitle: tr("Повторить"), action: Selector(("redo:")), keyEquivalent: "Z")
@@ -37,8 +79,10 @@ enum NeededApp {
         edit.addItem(withTitle: tr("Выбрать все"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
 
         let window = NSMenu(title: tr("Окно"))
-        let settings = window.addItem(withTitle: tr("Настройки…"), action: #selector(AppDelegate.openSettings), keyEquivalent: ",")
-        settings.target = delegate
+        if let delegate {
+            let settings = window.addItem(withTitle: tr("Настройки…"), action: #selector(AppDelegate.openSettings), keyEquivalent: ",")
+            settings.target = delegate
+        }
         window.addItem(withTitle: tr("Закрыть"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         window.addItem(withTitle: tr("Закрыть приложение"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
@@ -52,17 +96,51 @@ enum NeededApp {
     }
 }
 
+/// NSApplication, but an exception that reaches AppKit's run loop is logged
+/// with its reason and stack before NSApplicationCrashOnExceptions ends the
+/// process (AppKit traps there; the uncaught-exception handler never sees it).
+final class LoveAroundApplication: NSApplication {
+    override func reportException(_ exception: NSException) {
+        Crash.fatal(exception, where: "in AppKit's run loop")
+        super.reportException(exception)
+    }
+}
+
+/// Why the app is quitting, for the log's last line. Set just before
+/// `NSApp.terminate`; left as it is, the quit came from ⌘Q or macOS.
+@MainActor
+enum AppExit {
+    static var reason = "⌘Q or macOS asked"
+
+    static func quit(_ reason: String) {
+        self.reason = reason
+        NSApp.terminate(nil)
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var model: AppModel!
     private var status: StatusBar!
     private var windows: Windows!
-    private var updates: Updates!
+    /// None in a debug harness run: Sparkle needs the real bundle.
+    private var updates: Updates?
+    private let previousCrash: Crash.Record?
+
+    init(previousCrash: Crash.Record?) {
+        self.previousCrash = previousCrash
+        super.init()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        Log.info("app", "exit: \(AppExit.reason)")
+        Crash.removePending()
+    }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // Before anything reads the settings or the session.
         #if DEBUG
-        if ProcessInfo.processInfo.environment["LOVEAROUND_TEST_ID_TOKEN"] == nil { Migration.run() }
+        if ProcessInfo.processInfo.environment["LOVEAROUND_TEST_ID_TOKEN"] == nil && Paths.testRoot == nil { Migration.run() }
         #else
         Migration.run()
         #endif
@@ -71,10 +149,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        updates = Updates()
+        if !AppModel.harness { updates = Updates() }
         status = StatusBar(model: model)
-        status.onCheckUpdates = { [weak self] in self?.updates.checkNow() }
+        status.onCheckUpdates = { [weak self] in self?.updates?.checkNow() }
         windows = Windows(model: model)
+        status.onReportProblem = { [weak self] in self?.windows.showReport() }
+        Crash.subscribeToDiagnostics()
         model.onOpenSettings = { [weak self] in self?.openSettings() }
         model.onSignOut = { [weak self] in self?.windows.closeAll() }
         model.onOpenBook = { [weak self] contact in
@@ -87,7 +167,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
                                                           object: nil, queue: .main) { [weak self] _ in
+            Log.info("app", "woke from sleep: reconnecting")
             Task { @MainActor in self?.model.stream.restart() }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification,
+                                                          object: nil, queue: .main) { _ in
+            Log.info("app", "going to sleep")
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willPowerOffNotification,
+                                                          object: nil, queue: .main) { _ in
+            Task { @MainActor in AppExit.reason = "log out, restart or shut down" }
         }
 
         model.start()
@@ -107,9 +196,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try? await Task.sleep(nanoseconds: 6_000_000_000)
                     print("after \(step): device:", model.deviceID ?? "none", "anyone:", model.acceptAnyone, "problem:", model.problem ?? "-")
                 }
-                NSApp.terminate(nil)
+                AppExit.quit("live check done")
             }
         }
+        #endif
+        #if DEBUG
+        Crash.testIfAsked()
         #endif
         model.offerPastedInviteOnFirstLaunch()
         if Strings.reopenSettings && model.signedIn {
@@ -117,10 +209,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if !model.signedIn || model.route != .main {
             status.show()
         }
+        // The watchdog couldn't show it right after: now, «…в прошлый раз».
+        if let previousCrash {
+            status.close()
+            windows.showCrash(previousCrash)
+        }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        urls.forEach(model.handle(url:))
+        for url in urls {
+            model.handle(url: url, via: "opened by macOS (link scheme)")
+        }
     }
 
     // A Love ID link clicked in Safari, Messages, Mail or Telegram (universal link).
@@ -128,7 +227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                      restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void) -> Bool {
         guard userActivity.activityType == NSUserActivityTypeBrowsingWeb,
               let url = userActivity.webpageURL else { return false }
-        model.handle(url: url)
+        model.handle(url: url, via: "universal link")
         return true
     }
 
@@ -149,6 +248,9 @@ final class StatusBar: NSObject, NSPopoverDelegate {
     private var tint: NSColor?
     private var untint: Task<Void, Never>?
     var onCheckUpdates: () -> Void = {}
+    var onReportProblem: () -> Void = {}
+    private var toast: NSPanel?
+    private var toastHide: Task<Void, Never>?
 
     init(model: AppModel) {
         self.model = model
@@ -160,15 +262,24 @@ final class StatusBar: NSObject, NSPopoverDelegate {
         popover.behavior = .transient
         popover.delegate = self
 
-        item.button?.target = self
-        item.button?.action = #selector(clicked)
-        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        if let button = item.button {
+            button.target = self
+            button.action = #selector(clicked)
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        } else {
+            Log.error("menubar", "the status item has no button: the heart won't show")
+        }
         updateIcon()
+    }
+
+    func popoverDidShow(_ notification: Notification) {
+        Log.info("ui", "popover opened")
     }
 
     /// Each opening starts on the people. Except a half-filled new contact:
     /// its link is often being copied elsewhere.
     func popoverDidClose(_ notification: Notification) {
+        Log.info("ui", "popover closed")
         if case .add = model.route { return }
         model.route = .main
     }
@@ -191,7 +302,10 @@ final class StatusBar: NSObject, NSPopoverDelegate {
     }
 
     func show() {
-        guard let button = item.button else { return }
+        guard let button = item.button else {
+            Log.error("menubar", "can't open the popover: the status item has no button")
+            return
+        }
         if !popover.isShown {
             model.readLaunchAtLogin()
             NSApp.activate(ignoringOtherApps: true)
@@ -222,7 +336,12 @@ final class StatusBar: NSObject, NSPopoverDelegate {
             menu.addItem(.separator())
         }
         menu.addItem(menuItem(tr("Проверить обновления…"), #selector(checkUpdates)))
+        menu.addItem(menuItem(tr("Сообщить о проблеме…"), #selector(reportProblem)))
+        menu.addItem(menuItem(tr("Скопировать отчёт для поддержки"), #selector(copyReport)))
+        menu.addItem(menuItem(tr("Открыть папку с логом"), #selector(openLogFolder)))
+        menu.addItem(.separator())
         menu.addItem(menuItem(tr("Закрыть приложение"), #selector(quit), key: "q"))
+        Log.info("ui", "menu opened")
         // A status item shows its menu on a click: set for this one click only,
         // so a left click keeps opening the popover.
         item.menu = menu
@@ -241,8 +360,55 @@ final class StatusBar: NSObject, NSPopoverDelegate {
     @objc private func pauseHour() { model.pause(.hour) }
     @objc private func pauseUntilMorning() { model.pause(.untilMorning) }
     @objc private func pauseUntilResumed() { model.pause(.untilResumed) }
-    @objc private func quit() { NSApp.terminate(nil) }
-    @objc private func checkUpdates() { onCheckUpdates() }
+    @objc private func quit() { AppExit.quit("«Закрыть приложение» in the menu") }
+    @objc private func checkUpdates() {
+        Log.info("updates", "check asked from the menu")
+        onCheckUpdates()
+    }
+    @objc private func reportProblem() { onReportProblem() }
+    @objc private func openLogFolder() { Report.revealLog() }
+
+    /// «Скопировать отчёт для поддержки»: at once, then a short notice under the heart.
+    @objc private func copyReport() {
+        Log.info("report", "copy asked from the menu")
+        if let url = Report.make(), Report.copy(url) {
+            showToast(tr("Отчёт скопирован — вставь его в чат поддержки (⌘V)"))
+        } else {
+            showToast(tr("Не получилось собрать отчёт"))
+        }
+    }
+
+    /// A small dark note under the menu bar icon for a few seconds; takes no clicks.
+    func showToast(_ text: String) {
+        toast?.orderOut(nil)
+        let hosting = NSHostingView(rootView: CopiedNotice(text: text).frame(width: 300).padding(8))
+        hosting.setFrameSize(hosting.fittingSize)
+        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: hosting.fittingSize),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.level = .statusBar
+        panel.contentView = hosting
+        if let frame = item.button?.window?.frame {
+            let size = hosting.fittingSize
+            let screen = item.button?.window?.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
+            let x = min(max(frame.midX - size.width / 2, screen.minX + 4), screen.maxX - size.width - 4)
+            panel.setFrameOrigin(NSPoint(x: x, y: frame.minY - size.height - 2))
+        } else {
+            panel.center()
+        }
+        panel.orderFrontRegardless()
+        toast = panel
+        toastHide?.cancel()
+        toastHide = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard !Task.isCancelled else { return }
+            self.toast?.orderOut(nil)
+            self.toast = nil
+        }
+    }
 
     @objc private func openSettings() {
         model.onOpenSettings()
@@ -261,7 +427,10 @@ final class StatusBar: NSObject, NSPopoverDelegate {
         let off = model.isPaused || !model.receiveHere
         let name = off ? "heart.slash.circle" : "heart.circle.fill"
         let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
-        guard let base = NSImage(systemSymbolName: name, accessibilityDescription: off ? tr("Сердечко на паузе") : tr("Сердечко")) else { return }
+        guard let base = NSImage(systemSymbolName: name, accessibilityDescription: off ? tr("Сердечко на паузе") : tr("Сердечко")) else {
+            Log.error("menubar", "no SF Symbol \(name): the icon stays as it was")
+            return
+        }
         if let tint {
             let image = base.withSymbolConfiguration(config.applying(NSImage.SymbolConfiguration(hierarchicalColor: tint)))
             image?.isTemplate = false
@@ -284,6 +453,69 @@ final class StatusBar: NSObject, NSPopoverDelegate {
             guard !Task.isCancelled else { return }
             tint = nil
             updateIcon()
+        }
+    }
+}
+
+/// `--crashed`: started by the watchdog right after a crash, only to show the
+/// crash window. No menu bar item, no network, no updater, no login item.
+@MainActor
+final class CrashedDelegate: NSObject, NSApplicationDelegate {
+    private let crash: Crash.Record?
+    private var window: NSWindow?
+
+    init(crash: Crash.Record?) {
+        self.crash = crash
+        super.init()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let looping = Crash.looping
+        Log.info("crash", "crash window" + (looping ? ": \(Crash.loopCount) crashes in \(Int(Crash.loopWindow / 60)) min, no «Запустить снова»" : ""))
+        let window = SupportWindow.make(title: "Love Around", autosave: nil, content: CrashView(
+            crash: crash, earlier: false, canRelaunch: !looping,
+            relaunch: { [weak self] in self?.relaunch() },
+            close: { AppExit.quit("crash window closed") }))
+        self.window = window
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        AppExit.reason = "crash window closed"
+        return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        Log.info("app", "exit: \(AppExit.reason)")
+        Crash.removePending()
+    }
+
+    /// «Запустить снова»: a new, ordinary instance, then this one goes.
+    private func relaunch() {
+        Log.info("crash", "«Запустить снова»")
+        let bundle = Bundle.main.bundleURL
+        if bundle.pathExtension == "app" {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.createsNewApplicationInstance = true
+            configuration.arguments = []
+            NSWorkspace.shared.openApplication(at: bundle, configuration: configuration) { _, error in
+                Task { @MainActor in
+                    if let error {
+                        Log.error("crash", "could not start again: \(Log.describe(error))")
+                    }
+                    AppExit.quit("started again from the crash window")
+                }
+            }
+        } else if let path = Bundle.main.executablePath {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: path)
+            do {
+                try process.run()
+            } catch {
+                Log.error("crash", "could not start again: \(Log.describe(error))")
+            }
+            AppExit.quit("started again from the crash window")
         }
     }
 }

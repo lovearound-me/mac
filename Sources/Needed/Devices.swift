@@ -197,7 +197,9 @@ struct DevicesView: View {
         do {
             devices = try await model.api.devices()
             failed = false
+            Log.info("devices", "\(devices?.count ?? 0) devices: " + (devices ?? []).map { "\($0.id) \($0.kind ?? "-")" }.joined(separator: ", "))
         } catch {
+            Log.error("devices", "list not loaded: \(Log.describe(error))")
             // A 503 or no network: the list stays as it was, never a sign-out.
             failed = devices == nil
         }
@@ -207,16 +209,20 @@ struct DevicesView: View {
         busy = true
         error = nil
         let capabilities = [receive ? "receive" : nil, send ? "send" : nil].compactMap { $0 }
+        Log.info("devices", "connecting a board: name \(Log.text(trimmedName)), \(capabilities.joined(separator: "+"))")
         Task {
             do {
                 let (device, token) = try await model.api.addDevice(name: trimmedName, capabilities: capabilities)
+                Log.info("devices", "board \(device.id) connected; its token shown once")
                 devices = (devices ?? []) + [device]
                 model.createdDevice = (device.name, token)
                 name = ""
                 adding = false
             } catch APIError.status(409, _) {
+                Log.error("devices", "board refused: too many devices")
                 error = tr("Устройств уже много, отключи лишние")
             } catch {
+                Log.error("devices", "board not connected: \(Log.describe(error))")
                 self.error = tr("Не получилось, попробуй ещё раз")
             }
             busy = false
@@ -230,6 +236,7 @@ struct DevicesView: View {
         board.prepareForNewContents(with: .currentHostOnly)
         board.setString(text, forType: .string)
         board.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        Log.info("devices", "a device token copied (this Mac only, concealed)")
         copied = text
     }
 }
@@ -552,25 +559,44 @@ private struct DeviceCard: View {
 
     private func change(_ fields: [String: Any]) async {
         error = nil
+        Log.info("devices", "\(device.id): " + Self.describe(fields))
         do {
             changed(try await model.api.changeDevice(device.id, fields))
         } catch let failure as APIError where failure.status == 429 {
+            Log.error("devices", "\(device.id): not saved: \(Log.describe(failure))")
             error = failure.localizedDescription
         } catch {
+            Log.error("devices", "\(device.id): not saved: \(Log.describe(error))")
             self.error = tr("Не получилось сохранить")
         }
     }
 
+    /// The fields of a change; the name only by its length.
+    private static func describe(_ fields: [String: Any]) -> String {
+        fields.keys.sorted().map { key in
+            let value = fields[key]
+            if key == "name", let name = value as? String { return "name (\(Log.text(name)))" }
+            if value is NSNull { return "\(key) none" }
+            if let list = value as? [String] { return "\(key) [\(list.joined(separator: ","))]" }
+            if let dict = value as? [String: Any] { return "\(key) " + dict.keys.sorted().map { "\($0)=\(dict[$0] ?? "")" }.joined(separator: " ") }
+            return "\(key) \(value ?? "")"
+        }.joined(separator: ", ")
+    }
+
     private func newToken() {
         tokenAsked = false
+        Log.info("devices", "\(device.id): new token asked")
         Task {
             do {
                 let token = try await model.api.newDeviceToken(device.id)
+                Log.info("devices", "\(device.id): new token issued, shown once")
                 model.createdDevice = (device.name, token)
             } catch let failure as APIError where failure.status == 409 || failure.status == 429 {
                 // no_token: paired by code, so a new token comes only with a new code.
+                Log.error("devices", "\(device.id): no new token: \(Log.describe(failure))")
                 error = failure.localizedDescription
             } catch {
+                Log.error("devices", "\(device.id): no new token: \(Log.describe(error))")
                 self.error = tr("Не получилось, попробуй ещё раз")
             }
         }
@@ -581,10 +607,12 @@ private struct DeviceCard: View {
         removing = true
         Task {
             defer { removing = false }
+            Log.info("devices", "\(device.id): \(device.removal)")
             do {
                 try await model.api.deleteDevice(device.id)
                 removed(device.id)
             } catch {
+                Log.error("devices", "\(device.id): not removed: \(Log.describe(error))")
                 self.error = tr("Не получилось отключить, попробуй ещё раз")
             }
         }
@@ -618,12 +646,27 @@ final class DevicesShot: NSObject, NSApplicationDelegate {
             return
         }
         let model = AppModel()
-        let hosting = NSHostingController(rootView: DevicesView()
-            .padding(.horizontal, 20)
-            .padding(.vertical, 20)
-            .frame(width: 420, alignment: .topLeading)
-            .fixedSize(horizontal: false, vertical: true)
-            .background(Color.paper)
+        let content: AnyView
+        // The support windows too: LOVEAROUND_SHOT_VIEW=crash|crash-loop|crash-earlier|report|signin|footer.
+        let sample = Crash.Record(text: "FATAL SIGSEGV (11): bad memory access, address 0x10; pid 4711\nbacktrace: 0x1 0x2", at: Date())
+        switch ProcessInfo.processInfo.environment["LOVEAROUND_SHOT_VIEW"] {
+        case "crash": content = AnyView(CrashView(crash: sample, earlier: false, canRelaunch: true, relaunch: {}, close: {}))
+        case "crash-loop": content = AnyView(CrashView(crash: sample, earlier: false, canRelaunch: false, relaunch: {}, close: {}))
+        case "crash-earlier": content = AnyView(CrashView(crash: sample, earlier: true, canRelaunch: false, relaunch: {}, close: {}))
+        case "report": content = AnyView(ReportProblemView())
+        case "signin":
+            model.signInFailure = tr("Браузер вернул ссылку, но приложение её не приняло.")
+            content = AnyView(RootView())
+        case "footer": content = AnyView(SettingsFooter().padding(20).frame(width: 420).background(Color.paper))
+        default:
+            content = AnyView(DevicesView()
+                .padding(.horizontal, 20)
+                .padding(.vertical, 20)
+                .frame(width: 420, alignment: .topLeading)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(Color.paper))
+        }
+        let hosting = NSHostingController(rootView: content
             .environmentObject(model)
             .foregroundColor(.ink)
             .font(.system(size: 13)))

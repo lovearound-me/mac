@@ -31,7 +31,16 @@ final class AppModel: ObservableObject {
     @Published var route: Route = .main
     /// The contact that was just sent a signal, for "Улетело ♥".
     @Published private(set) var sent: String?
-    @Published var problem: String?
+    /// Every message shown goes to the log too (they are the app's own words, never a name).
+    @Published var problem: String? {
+        didSet { if let problem, problem != oldValue { Log.info("ui", "problem shown: \(problem)") } }
+    }
+    /// Signing in didn't finish (the box didn't open, the browser's link was
+    /// refused, the saved sign-in was turned down): the reason in plain words,
+    /// for the sign-in screen's «Вход не завершился» block.
+    @Published var signInFailure: String? {
+        didSet { if let signInFailure, signInFailure != oldValue { Log.info("ui", "sign-in failure shown: \(signInFailure)") } }
+    }
     @Published var waitingForBrowser = false
     /// The stream is connected. A reconnect of a few
     /// seconds (after sleep, a new network, a settings change) does not count.
@@ -43,19 +52,22 @@ final class AppModel: ObservableObject {
     /// so it outlives the popover closing.
     @Published var createdDevice: (name: String, token: String)?
 
-    @Published var myColor: Int { didSet { defaults.set(myColor, forKey: "myColor") } }
-    @Published var sound: Bool { didSet { defaults.set(sound, forKey: "sound") } }
-    @Published var calm: Bool { didSet { defaults.set(calm, forKey: "calm") } }
+    @Published var myColor: Int { didSet { defaults.set(myColor, forKey: "myColor"); logSetting("myColor", myColor, oldValue) } }
+    @Published var sound: Bool { didSet { defaults.set(sound, forKey: "sound"); logSetting("sound", sound, oldValue) } }
+    @Published var calm: Bool { didSet { defaults.set(calm, forKey: "calm"); logSetting("calm", calm, oldValue) } }
     /// How many emoji float up with a signal; 0 is the glow alone.
-    @Published var emojiCount: Int { didSet { defaults.set(emojiCount, forKey: "emojiCount") } }
+    @Published var emojiCount: Int { didSet { defaults.set(emojiCount, forKey: "emojiCount"); logSetting("emojiCount", emojiCount, oldValue) } }
     /// No signals while something is full screen or a display is mirrored.
-    @Published var quietWhenPresenting: Bool { didSet { defaults.set(quietWhenPresenting, forKey: "quietWhenPresenting") } }
+    @Published var quietWhenPresenting: Bool {
+        didSet { defaults.set(quietWhenPresenting, forKey: "quietWhenPresenting"); logSetting("quietWhenPresenting", quietWhenPresenting, oldValue) }
+    }
     /// An incoming signal glows at most once per this many seconds, one of `gaps`.
-    @Published var minGap: TimeInterval { didSet { defaults.set(minGap, forKey: "minGap") } }
+    @Published var minGap: TimeInterval { didSet { defaults.set(minGap, forKey: "minGap"); logSetting("minGap", minGap, oldValue) } }
     /// "Сердечки от кого-нибудь на свете": the stream asks for signals to anyone.
     @Published var acceptAnyone: Bool {
         didSet {
             defaults.set(acceptAnyone, forKey: "acceptAnyone")
+            logSetting("acceptAnyone", acceptAnyone, oldValue)
             anyoneChanged()
             if !mirroring && acceptAnyone != oldValue {
                 saveToDevice(["accept_anyone": acceptAnyone]) { [weak self] in self?.setMirrored { $0.acceptAnyone = oldValue } }
@@ -67,12 +79,19 @@ final class AppModel: ObservableObject {
     @Published var receiveHere: Bool {
         didSet {
             defaults.set(receiveHere, forKey: "receiveHere")
+            logSetting("receiveHere", receiveHere, oldValue)
             anyoneChanged()
             onIconChange()
             if !mirroring && receiveHere != oldValue {
                 saveToDevice(["capabilities": receiveHere ? ["receive"] : []]) { [weak self] in self?.setMirrored { $0.receiveHere = oldValue } }
             }
         }
+    }
+
+    /// A setting changed: its key and new value (none of them is free text).
+    private func logSetting<T: Equatable>(_ key: String, _ value: T, _ old: T) {
+        guard value != old else { return }
+        Log.info("settings", "\(key) = \(value)" + (mirroring ? " (from the server)" : ""))
     }
 
     // ---- this Mac as a device ----------------------------------------------
@@ -90,6 +109,7 @@ final class AppModel: ObservableObject {
     }
 
     private func remember(device id: String?) {
+        if id != deviceID { Log.info("device", "this Mac's device: \(id ?? "none")") }
         if let id, let uid = auth.session?.uid {
             defaults.set(["uid": uid, "id": id], forKey: "device")
         } else {
@@ -117,6 +137,7 @@ final class AppModel: ObservableObject {
         makingDevice = true
         defer { makingDevice = false }
         do {
+            Log.info("device", "making this Mac's device")
             let device = try await api.makeComputer(name: Host.current().localizedName ?? "Mac")
             remember(device: device.id)
             // Once, the local switches: «от кого угодно» always, since a new
@@ -125,10 +146,12 @@ final class AppModel: ObservableObject {
             if !receiveHere { carry["capabilities"] = [String]() }
             if let changed = try? await api.changeDevice(device.id, carry) { mirror(changed) }
             return true
-        } catch APIError.status(409, _) {
+        } catch APIError.status(409, let code) {
+            Log.error("device", "the server refused this Mac's device (409 \(code)): a plain socket until the next launch")
             deviceRefused = true
         } catch {
             // Plain socket for now; again at the next connect.
+            Log.error("device", "making this Mac's device failed: \(Log.describe(error)); a plain socket for now")
         }
         return false
     }
@@ -141,6 +164,9 @@ final class AppModel: ObservableObject {
 
     func mirror(_ own: Device) {
         guard own.id == deviceID else { return }
+        if own.receives != receiveHere || (own.accept_anyone ?? true) != acceptAnyone {
+            Log.info("device", "this Mac's switches from the server: receive \(own.receives), anyone \(own.accept_anyone ?? true)")
+        }
         setMirrored {
             $0.receiveHere = own.receives
             $0.acceptAnyone = own.accept_anyone ?? true
@@ -150,26 +176,30 @@ final class AppModel: ObservableObject {
     /// A switch changed here goes to the device; refused, it is put back.
     private func saveToDevice(_ fields: [String: Any], revert: @escaping () -> Void) {
         guard let id = deviceID else { return }
+        Log.info("device", "this Mac's device \(id): saving \(fields.keys.sorted().joined(separator: ", "))")
         Task {
             do {
                 mirror(try await api.changeDevice(id, fields))
             } catch let error as APIError where error.status == 429 {
+                Log.error("device", "saving to this Mac's device refused: \(Log.describe(error)); put back")
                 revert()
                 problem = error.localizedDescription
             } catch {
+                Log.error("device", "saving to this Mac's device failed: \(Log.describe(error)); put back")
                 revert()
                 problem = tr("Не получилось сохранить")
             }
         }
     }
     /// "Кружки в меню": each circle with its name under it, not only on hover.
-    @Published var circleNames: Bool { didSet { defaults.set(circleNames, forKey: "circleNames") } }
+    @Published var circleNames: Bool { didSet { defaults.set(circleNames, forKey: "circleNames"); logSetting("circleNames", circleNames, oldValue) } }
 
     /// The stream asks for signals to anyone only while this Mac shows them.
     private var takesAnyone: Bool { acceptAnyone && receiveHere }
 
     private func anyoneChanged() {
         guard stream.anyone != takesAnyone else { return }
+        Log.info("stream", "signals to anyone: \(takesAnyone ? "taken" : "not taken")")
         stream.anyone = takesAnyone
         // A device's socket takes what the device says, not `?anyone=`.
         guard stream.device == nil else { return }
@@ -183,10 +213,15 @@ final class AppModel: ObservableObject {
     @Published private(set) var pausedUntil: Date? {
         didSet {
             defaults.set(pausedUntil, forKey: "pausedUntil")
+            if pausedUntil != oldValue {
+                Log.info("pause", pausedUntil.map { $0 == .distantFuture ? "paused until resumed" : "paused until \(LogFile.stamp(timeval(tv_sec: Int($0.timeIntervalSince1970), tv_usec: 0)))" } ?? "pause ended")
+            }
             onIconChange()
         }
     }
-    @Published private(set) var launchAtLogin = false
+    @Published private(set) var launchAtLogin = false {
+        didSet { if launchAtLogin != oldValue { Log.info("login", "start at login: \(launchAtLogin ? "on" : "off") (\(SMAppService.mainApp.status.rawValue))") } }
+    }
 
     var onIconChange: () -> Void = {}
     var onReceive: (NSColor) -> Void = { _ in }
@@ -224,8 +259,11 @@ final class AppModel: ObservableObject {
         pausedUntil = defaults.object(forKey: "pausedUntil") as? Date
 
         stream.anyone = takesAnyone
-        stream.onSignal = { [weak self] in self?.receive() }
-        stream.onAuthLost = { [weak self] in self?.signOut() }
+        stream.onSignal = { [weak self] id in self?.receive(id) }
+        stream.onAuthLost = { [weak self] in
+            self?.signInFailure = tr("Сохранённый вход больше не действует.")
+            self?.signOut(reason: "the saved sign-in was refused")
+        }
         stream.onDeviceGone = { [weak self] in
             // Removed from another app: made again, then the socket follows.
             guard let self else { return }
@@ -244,15 +282,24 @@ final class AppModel: ObservableObject {
         // A pause ends by itself.
         Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                if let self, let until = self.pausedUntil, until <= Date() { self.pausedUntil = nil }
+                if let self, let until = self.pausedUntil, until <= Date() {
+                    Log.info("pause", "the pause ran out")
+                    self.pausedUntil = nil
+                }
             }
         }
 
         if !defaults.bool(forKey: "loginItemSetUp") && !Self.harness {
             defaults.set(true, forKey: "loginItemSetUp")
-            try? SMAppService.mainApp.register()
+            do {
+                try SMAppService.mainApp.register()
+                Log.info("login", "first launch: registered to start at login")
+            } catch {
+                Log.error("login", "first launch: could not register to start at login: \(Log.describe(error))")
+            }
         }
         launchAtLogin = SMAppService.mainApp.status == .enabled
+        Log.info("login", "start at login: \(launchAtLogin ? "on" : "off") (\(SMAppService.mainApp.status.rawValue))")
         // Login Items can be changed in System Settings while the app runs.
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
                                                object: nil, queue: .main) { [weak self] _ in
@@ -264,14 +311,18 @@ final class AppModel: ObservableObject {
     static var harness: Bool {
         #if DEBUG
         let env = ProcessInfo.processInfo.environment
-        return env["LOVEAROUND_SHOT"] != nil || env["LOVEAROUND_TEST_ID_TOKEN"] != nil
+        return env["LOVEAROUND_SHOT"] != nil || env["LOVEAROUND_TEST_ID_TOKEN"] != nil || env["LOVEAROUND_TEST_CRASH"] != nil || env["LOVEAROUND_TEST_DIR"] != nil
         #else
         return false
         #endif
     }
 
     func start() {
-        guard let session = auth.session else { return }
+        guard let session = auth.session else {
+            Log.info("account", "signed out")
+            return
+        }
+        Log.info("account", "signed in as \(session.email ?? "-"), uid \(session.uid), device \(deviceID ?? "none")")
         signedIn = true
         email = session.email
         myUID = session.uid
@@ -299,10 +350,13 @@ final class AppModel: ObservableObject {
                 mirror(devices)
             }
         } catch let error as AuthError where error.endsSession {
-            signOut()
+            signInFailure = tr("Сохранённый вход больше не действует.")
+            signOut(reason: "reload: \(Log.describe(error))")
         } catch let error as APIError where error.status == 401 {
+            Log.error("sync", "reload refused: \(Log.describe(error))")
             problem = error.localizedDescription
         } catch {
+            Log.error("sync", "reload failed: \(Log.describe(error))")
             problem = tr("Нет связи с сервером. Попробуем ещё раз чуть позже.")
         }
     }
@@ -310,12 +364,14 @@ final class AppModel: ObservableObject {
     private func connectionChanged(_ up: Bool) {
         goingOffline?.cancel()
         if up {
+            if offline { Log.info("stream", "online again") }
             online = true
             offline = false
         } else {
             goingOffline = Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 if !Task.isCancelled {
+                    if !offline { Log.info("stream", "offline for 5 s: the menu says signals won't arrive") }
                     online = false
                     offline = true
                 }
@@ -335,18 +391,24 @@ final class AppModel: ObservableObject {
         }
         // The sender sees the glow too, in the contact's color: silent, and even on pause.
         overlay.play(color: NSColor(hex: color(for: contact).color), emoji: Overlay.warm, count: emojiCount, calm: calmEffect)
+        Log.info("signal", "sending to contact \(contact.id)")
         Task {
             do {
                 try await api.signal(contact.id)
+                Log.info("signal", "sent to contact \(contact.id)")
                 problem = nil
             } catch let error as AuthError where error.endsSession {
+                Log.error("signal", "to contact \(contact.id) not sent: \(Log.describe(error))")
                 sent = nil
-                signOut()
+                signInFailure = tr("Сохранённый вход больше не действует.")
+                signOut(reason: "sending: \(Log.describe(error))")
                 problem = tr("Нужно войти заново")
             } catch let error as APIError where error.status == 401 {
+                Log.error("signal", "to contact \(contact.id) not sent: \(Log.describe(error))")
                 sent = nil
                 problem = error.localizedDescription
             } catch {
+                Log.error("signal", "to contact \(contact.id) not sent: \(Log.describe(error))")
                 sent = nil
                 problem = tr("Не улетело, проверь интернет")
             }
@@ -357,19 +419,27 @@ final class AppModel: ObservableObject {
     /// server spends the hour on the try and accepts it even with nobody
     /// online, so "Улетело" is all the sender ever learns.
     func sendToAnyone() {
-        guard anyoneWait() == nil, !anyoneSending else { return }
+        guard anyoneWait() == nil, !anyoneSending else {
+            Log.info("signal", "to anyone: not now (\(anyoneSending ? "sending" : "\(anyoneWait() ?? 0) min to wait"))")
+            return
+        }
         anyoneSending = true
+        Log.info("signal", "sending to anyone")
         Task {
             defer { anyoneSending = false }
             do {
                 try await api.signalAnyone()
+                Log.info("signal", "sent to anyone")
                 anyoneSentAt = Date()
                 problem = nil
                 overlay.play(color: Self.starColor, emoji: Overlay.stars, calm: calmEffect)
             } catch let error as AuthError where error.endsSession {
-                signOut()
+                Log.error("signal", "to anyone not sent: \(Log.describe(error))")
+                signInFailure = tr("Сохранённый вход больше не действует.")
+                signOut(reason: "sending to anyone: \(Log.describe(error))")
                 problem = tr("Нужно войти заново")
             } catch let error as APIError where error.status == 429 {
+                Log.info("signal", "to anyone: already sent this hour (\(Log.describe(error)))")
                 // Sent from another device this hour. With retry_after the
                 // wait is exact; without it about an hour from now, two
                 // minutes back so the circle doesn't say "Улетело кому-то"
@@ -381,8 +451,10 @@ final class AppModel: ObservableObject {
                 }
                 problem = nil
             } catch let error as APIError where error.status == 401 {
+                Log.error("signal", "to anyone not sent: \(Log.describe(error))")
                 problem = error.localizedDescription
             } catch {
+                Log.error("signal", "to anyone not sent: \(Log.describe(error))")
                 problem = tr("Не улетело, проверь интернет")
             }
         }
@@ -401,13 +473,18 @@ final class AppModel: ObservableObject {
         NSColor(hex: Palette.at(myColor).color)
     }
 
-    private func receive() {
-        guard !isPaused, receiveHere else { return }
+    /// `id`: the server's event id, for the log.
+    private func receive(_ id: String) {
+        guard receiveHere else { return Log.info("signal", "received \(id): not shown, this Mac doesn't take hearts") }
+        guard !isPaused else { return Log.info("signal", "received \(id): not shown, paused") }
         // Not shown, and not saved for later: a signal is about the moment.
-        if quietWhenPresenting && Presenting.now { return }
+        if quietWhenPresenting && Presenting.now { return Log.info("signal", "received \(id): not shown, something is full screen or mirrored") }
         // The server lets one signal per sender through each second; a rarer
         // glow is this Mac's own choice, and the ones in between are not shown.
-        if let lastShown, Date().timeIntervalSince(lastShown) < minGap { return }
+        if let lastShown, Date().timeIntervalSince(lastShown) < minGap {
+            return Log.info("signal", "received \(id): not shown, the last glow was under \(Int(minGap)) s ago")
+        }
+        Log.info("signal", "received \(id): shown")
         lastShown = Date()
         playEffect()
     }
@@ -460,6 +537,7 @@ final class AppModel: ObservableObject {
     }
 
     func pause(_ length: PauseLength) {
+        Log.info("pause", "asked: \(length)")
         switch length {
         case .hour:
             pausedUntil = Date().addingTimeInterval(3600)
@@ -473,6 +551,7 @@ final class AppModel: ObservableObject {
     }
 
     func resume() {
+        Log.info("pause", "lifted by hand")
         pausedUntil = nil
     }
 
@@ -522,18 +601,35 @@ final class AppModel: ObservableObject {
     }
 
     func addContact(code: String, label: String, color: Int, close: Bool) async throws {
-        var contact = try await api.addContact(code: code, label: label, close: close, color: color)
-        contact.color = contact.color ?? color
-        contacts.append(contact)
+        Log.info("contacts", "adding by code \(Log.code(code)): name \(Log.text(label)), color \(color), close \(close)")
+        do {
+            var contact = try await api.addContact(code: code, label: label, close: close, color: color)
+            contact.color = contact.color ?? color
+            contacts.append(contact)
+            Log.info("contacts", "added \(contact.id)")
+        } catch {
+            Log.error("contacts", "adding by code \(Log.code(code)) failed: \(Log.describe(error))")
+            throw error
+        }
     }
 
     func updateContact(_ contact: Contact, label: String, color: Int, close: Bool) async throws {
         let colorChanged = color != (contact.color ?? 0)
         if label != contact.label || close != contact.isClose || colorChanged {
-            try await api.updateContact(contact.id,
-                                        label: label != contact.label ? label : nil,
-                                        close: close != contact.isClose ? close : nil,
-                                        color: colorChanged ? color : nil)
+            var what: [String] = []
+            if label != contact.label { what.append("renamed (\(Log.text(label)))") }
+            if close != contact.isClose { what.append("close \(close)") }
+            if colorChanged { what.append("color \(color)") }
+            Log.info("contacts", "\(contact.id): " + what.joined(separator: ", "))
+            do {
+                try await api.updateContact(contact.id,
+                                            label: label != contact.label ? label : nil,
+                                            close: close != contact.isClose ? close : nil,
+                                            color: colorChanged ? color : nil)
+            } catch {
+                Log.error("contacts", "\(contact.id): saving failed: \(Log.describe(error))")
+                throw error
+            }
         }
         if let index = contacts.firstIndex(where: { $0.id == contact.id }) {
             contacts[index].label = label
@@ -546,12 +642,14 @@ final class AppModel: ObservableObject {
     func setClose(_ contact: Contact, _ close: Bool) {
         guard let index = contacts.firstIndex(where: { $0.id == contact.id }) else { return }
         contacts[index].close = close
+        Log.info("contacts", "\(contact.id): close \(close)")
         let previous = saving
         saving = Task {
             await previous?.value
             do {
                 try await api.updateContact(contact.id, close: close)
             } catch {
+                Log.error("contacts", "\(contact.id): close \(close) not saved: \(Log.describe(error))")
                 problem = (error as? APIError)?.tooManyClose == true ? error.localizedDescription : tr("Не получилось сохранить")
                 await reload()
             }
@@ -559,7 +657,13 @@ final class AppModel: ObservableObject {
     }
 
     func remove(_ contact: Contact) async throws {
-        try await api.deleteContact(contact.id)
+        Log.info("contacts", "removing \(contact.id)")
+        do {
+            try await api.deleteContact(contact.id)
+        } catch {
+            Log.error("contacts", "removing \(contact.id) failed: \(Log.describe(error))")
+            throw error
+        }
         contacts.removeAll { $0.id == contact.id }
         lastSent[contact.id] = nil
     }
@@ -615,6 +719,7 @@ final class AppModel: ObservableObject {
         }
         let updates = changed.map { (contacts[$0].id, $0) }
         guard !updates.isEmpty else { return }
+        Log.info("contacts", "reordered: " + updates.map { "\($0.0)→\($0.1)" }.joined(separator: " "))
         let previous = saving
         saving = Task {
             await previous?.value
@@ -623,6 +728,7 @@ final class AppModel: ObservableObject {
                     try await api.updateContact(id, position: position)
                 }
             } catch {
+                Log.error("contacts", "the new order not saved: \(Log.describe(error))")
                 problem = tr("Не получилось сохранить порядок")
                 await reload()
             }
@@ -630,6 +736,7 @@ final class AppModel: ObservableObject {
     }
 
     func copy(_ text: String) {
+        Log.info("ui", "a Love ID link copied")
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }
@@ -639,7 +746,11 @@ final class AppModel: ObservableObject {
         guard let text = NSPasteboard.general.string(forType: .string),
               let code = Self.inviteID(from: text) else { return nil }
         let bare = { (code: String) in code.uppercased().filter { $0 != "-" } }
-        if let own = inviteURL.flatMap(Self.inviteID(from:)), bare(own) == bare(code) { return nil }
+        if let own = inviteURL.flatMap(Self.inviteID(from:)), bare(own) == bare(code) {
+            Log.info("links", "own invite link on the clipboard: ignored")
+            return nil
+        }
+        Log.info("links", "invite link on the clipboard: \(Log.code(code))")
         return code
     }
 
@@ -674,6 +785,7 @@ final class AppModel: ObservableObject {
         let first = !defaults.bool(forKey: "launchedBefore")
         defaults.set(true, forKey: "launchedBefore")
         guard first, !signedIn, let invite = pastedInvite else { return }
+        Log.info("links", "first launch: «Добавить» with the invite from the clipboard")
         openAdding(invite)
     }
 
@@ -686,37 +798,66 @@ final class AppModel: ObservableObject {
         onShowMenu()
     }
 
-    func handle(url: URL) {
+    /// `via`: how the link came, for the log.
+    func handle(url: URL, via: String) {
         // A Love ID link, https://lovearound.me/i/<code>: macOS hands it over
         // when the site lets the app take these (apple-app-site-association).
         if url.scheme == "https", url.host == URL(string: Config.site)?.host, url.path.contains("/i/") {
-            if let invite = Self.inviteID(from: url.absoluteString) { openAdding(invite) }
+            let invite = Self.inviteID(from: url.absoluteString)
+            Log.info("links", "Love ID link, \(via): \(url.host ?? "")/i/\(invite.map(Log.code) ?? "(not a code)")")
+            if let invite { openAdding(invite) }
             return
         }
-        guard let scheme = url.scheme, Config.urlSchemes.contains(scheme) else { return }
+        guard let scheme = url.scheme, Config.urlSchemes.contains(scheme) else {
+            Log.info("links", "ignored a link, \(via): scheme \(url.scheme ?? "-")")
+            return
+        }
         switch url.host {
         case "add":
             // The whole link, not url.path: its leading "/" would leave inviteID an empty id.
-            guard let invite = Self.inviteID(from: url.absoluteString) else { return }
+            let invite = Self.inviteID(from: url.absoluteString)
+            Log.info("links", "\(scheme)://add, \(via): \(invite.map(Log.code) ?? "(not a code)")")
+            guard let invite else { return }
             openAdding(invite)
         case "signin":
             // The browser can hand over the same link twice (the page's own
             // redirect, then its "back" button, or a restored tab): the first
             // one signs in and uses up the state, so a late copy is no news.
-            if signedIn && !waitingForBrowser { return }
+            Log.info("signin", "\(scheme)://signin, \(via)")
+            if signedIn && !waitingForBrowser {
+                Log.info("signin", "already signed in: a late copy of the link, ignored")
+                return
+            }
             Task {
                 do {
                     try await auth.completeSignIn(url)
                     didSignIn()
                 } catch {
                     // Unless it's a copy that lost the race to the first one.
-                    if !signedIn { problem = error.localizedDescription }
+                    if !signedIn {
+                        Log.error("signin", "failed: \(Log.describe(error))")
+                        signInFailure = Self.signInReason(error)
+                    } else {
+                        Log.info("signin", "a second copy of the link failed after the first signed in: \(Log.describe(error))")
+                    }
                 }
                 waitingForBrowser = false
                 onShowMenu()
             }
         default:
-            break
+            Log.info("links", "\(scheme):// with an unknown host \(url.host ?? "-"), \(via)")
+        }
+    }
+
+    /// The reason under «Вход не завершился», in plain words.
+    static func signInReason(_ error: Error) -> String {
+        switch error {
+        case AuthError.server(let code) where code.hasPrefix("BAD_CALLBACK"):
+            return tr("Браузер вернул ссылку, но приложение её не приняло.")
+        case is URLError:
+            return tr("Нет связи с интернетом или с сервером входа.")
+        default:
+            return error.localizedDescription
         }
     }
 
@@ -725,17 +866,25 @@ final class AppModel: ObservableObject {
     /// Apple, Google or email: all on the site's sign-in page, in the browser.
     func signInInBrowser() {
         problem = nil
+        signInFailure = nil
         waitingForBrowser = true
-        NSWorkspace.shared.open(auth.signInURL())
+        let url = auth.signInURL()
+        Log.info("signin", "opening the sign-in page in the browser")
+        if !NSWorkspace.shared.open(url) {
+            Log.error("signin", "the browser didn't open the sign-in page")
+        }
     }
 
     /// Where the ways to sign in are added and removed: the web app's settings.
     func openSignInMethods() {
+        Log.info("account", "opening «Способы входа» in the browser")
         NSWorkspace.shared.open(Config.signInMethods)
     }
 
     private func didSignIn() {
+        Log.info("signin", "done: provider \(auth.provider ?? "-")")
         problem = nil
+        signInFailure = nil
         start()
         if let invite = pendingAdd {
             pendingAdd = nil
@@ -747,7 +896,8 @@ final class AppModel: ObservableObject {
 
     /// `dropDevice`: this Mac's device goes too (not after deleting the
     /// account, which took it already). Best effort, before the session goes.
-    func signOut(dropDevice: Bool = true) {
+    func signOut(dropDevice: Bool = true, reason: String = "«Выйти»") {
+        Log.info("account", "signing out: \(reason)" + (dropDevice ? "" : ", the device went with the account"))
         stream.stop()
         let device = deviceID
         remember(device: nil)
@@ -757,7 +907,13 @@ final class AppModel: ObservableObject {
             Task {
                 // At most a few seconds: the session must not outlive a quit.
                 await withTaskGroup(of: Void.self) { group in
-                    group.addTask { _ = try? await api.deleteDevice(device) }
+                    group.addTask {
+                        do {
+                            try await api.deleteDevice(device)
+                        } catch {
+                            Log.error("account", "this Mac's device \(device) not removed at sign-out: \(Log.describe(error))")
+                        }
+                    }
                     group.addTask { try? await Task.sleep(nanoseconds: 5_000_000_000) }
                     await group.next()
                     group.cancelAll()
@@ -782,15 +938,22 @@ final class AppModel: ObservableObject {
     }
 
     func deleteAccount() async throws {
-        try await api.deleteMe()
+        Log.info("account", "deleting the account")
+        do {
+            try await api.deleteMe()
+        } catch {
+            Log.error("account", "deleting the account failed: \(Log.describe(error))")
+            throw error
+        }
         lastSent = [:]
         // Not carried over to an account made here next.
         pausedUntil = nil
         anyoneSentAt = nil
-        signOut(dropDevice: false)
+        signOut(dropDevice: false, reason: "the account was deleted")
     }
 
     func setLaunchAtLogin(_ on: Bool) {
+        Log.info("login", "start at login switched \(on ? "on" : "off")")
         do {
             if on {
                 try SMAppService.mainApp.register()
@@ -798,10 +961,12 @@ final class AppModel: ObservableObject {
                 try SMAppService.mainApp.unregister()
             }
         } catch {
+            Log.error("login", "macOS refused: \(Log.describe(error))")
             problem = tr("macOS не дал поменять автозапуск")
         }
         // Switched off by hand in Login Items: only the person can switch it back on there.
         if on && SMAppService.mainApp.status == .requiresApproval {
+            Log.info("login", "needs approval: opening Login Items")
             SMAppService.openSystemSettingsLoginItems()
         }
         readLaunchAtLogin()

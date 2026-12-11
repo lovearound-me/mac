@@ -4,7 +4,8 @@ import Network
 /// WS /v1/stream: incoming events, reconnecting with backoff.
 @MainActor
 final class Stream {
-    var onSignal: () -> Void = {}
+    /// A signal arrived; the server's event id, for the log.
+    var onSignal: (String) -> Void = { _ in }
     /// Take signals to anyone too; set before `start` or followed by `restart`.
     var anyone = true
     /// This computer's device: the socket is then the device's, and the
@@ -38,6 +39,8 @@ final class Stream {
     private var online = false {
         didSet { if online != oldValue { onOnline(online) } }
     }
+    /// When the current socket was opened, for how long it lived.
+    private var connectedAt: Date?
 
     init(auth: Auth) {
         self.auth = auth
@@ -50,12 +53,14 @@ final class Stream {
 
     func start() {
         guard !running else { return }
+        Log.info("stream", "start")
         running = true
         backoff = 1
         connect()
     }
 
     func stop() {
+        if running { Log.info("stream", "stop") }
         running = false
         teardown()
     }
@@ -63,6 +68,7 @@ final class Stream {
     /// After sleep or a network change the old socket is likely dead.
     func restart() {
         guard running else { return }
+        Log.info("stream", "restart")
         teardown()
         backoff = 1
         connect()
@@ -86,9 +92,11 @@ final class Stream {
                 token = try await auth.token(forceRefresh: refreshToken)
                 refreshToken = false
             } catch let error as AuthError where error.endsSession {
+                Log.error("stream", "no token: \(Log.describe(error)); the session is over")
                 onAuthLost()
                 return
             } catch {
+                Log.error("stream", "no token: \(Log.describe(error))")
                 scheduleReconnect(gen)
                 return
             }
@@ -104,6 +112,8 @@ final class Stream {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             req.setValue(Config.client, forHTTPHeaderField: "X-Client")
             let socket = URLSession.shared.webSocketTask(with: req)
+            Log.info("stream", "connecting" + (device.map { " as device \($0)" } ?? (anyone ? "" : ", anyone=false")))
+            connectedAt = Date()
             task = socket
             socket.resume()
             receive(socket, gen)
@@ -124,7 +134,8 @@ final class Stream {
         socket.sendPing { [weak self] error in
             Task { @MainActor in
                 guard let self, gen == self.generation else { return }
-                if error != nil {
+                if let error {
+                    Log.error("stream", "ping failed: \(Log.describe(error))")
                     self.scheduleReconnect(gen)
                 } else {
                     self.pongsSeen = max(self.pongsSeen, n)
@@ -134,6 +145,7 @@ final class Stream {
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 10_000_000_000)
             guard let self, gen == self.generation, self.pongsSeen < n else { return }
+            Log.error("stream", "no pong in 10 s: the socket is dead")
             self.scheduleReconnect(gen)
         }
     }
@@ -141,6 +153,7 @@ final class Stream {
     /// Back online or on another network: the old socket is likely dead.
     private func networkChanged(to now: String?) {
         let changed = networkKnown && now != network
+        if !networkKnown || changed { Log.info("network", now.map { "on \($0)" } ?? "offline") }
         network = now
         networkKnown = true
         if changed, now != nil {
@@ -153,12 +166,17 @@ final class Stream {
             Task { @MainActor in
                 guard let self, gen == self.generation else { return }
                 switch result {
-                case .failure:
+                case .failure(let error):
                     let code = (socket.response as? HTTPURLResponse)?.statusCode
+                    let lived = self.connectedAt.map { Int(Date().timeIntervalSince($0)) } ?? 0
+                    Log.error("stream", "disconnected after \(lived) s: \(Log.describe(error))"
+                        + (code.map { ", handshake HTTP \($0)" } ?? "")
+                        + (socket.closeCode != .invalid ? ", close code \(socket.closeCode.rawValue)" : ""))
                     if code == 401 {
                         self.refreshToken = true
                     }
                     if code == 400, self.device != nil {
+                        Log.info("stream", "the server turned down device \(self.device ?? "-"): removed from another app")
                         self.device = nil
                         self.onDeviceGone()
                     }
@@ -174,22 +192,31 @@ final class Stream {
     }
 
     private func handle(_ text: String) {
-        guard let msg = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return }
+        guard let msg = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else {
+            Log.error("stream", "a message that isn't JSON (\(text.utf8.count) bytes)")
+            return
+        }
         switch msg["type"] as? String {
         case "ready":
+            Log.info("stream", "ready")
             backoff = 1
             online = true
             onSync()
         case "sync":
+            Log.info("stream", "sync hint")
             onSync()
         case "event":
             // Unknown types and versions are ignored, so old apps survive new events.
             guard let event = msg["event"] as? [String: Any],
                   event["type"] as? String == "signal",
-                  event["v"] as? Int == 1 else { return }
-            onSignal()
+                  event["v"] as? Int == 1 else {
+                let event = msg["event"] as? [String: Any]
+                Log.info("stream", "ignored event \(event?["type"] as? String ?? "?") v\(event?["v"] as? Int ?? 0)")
+                return
+            }
+            onSignal((event["id"] as? String) ?? (event["id"] as? NSNumber)?.stringValue ?? "-")
         default:
-            break
+            Log.info("stream", "ignored message \(msg["type"] as? String ?? "?")")
         }
     }
 
@@ -199,6 +226,7 @@ final class Stream {
         let next = generation
         let delay = backoff
         backoff = min(backoff * 2, 60)
+        Log.info("stream", "reconnecting in \(Int(delay)) s")
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard let self, self.running, self.generation == next else { return }
