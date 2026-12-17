@@ -280,8 +280,10 @@ struct AnyoneCircle: View {
     static let id = "★anyone"
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 10)) { context in
-            let wait = model.anyoneWait(at: context.date)
+        // The wait by its own clock, not the timeline's date: that is the last
+        // tick's, older than what just came (61 minutes) or than the sleep.
+        TimelineView(.periodic(from: .now, by: 10)) { _ in
+            let wait = model.anyoneWait.minutes()
             let help = wait.map { tr("Кому-нибудь на свете: снова через {n} мин", ["n": $0]) }
                 ?? tr("Кому-нибудь на свете: сигнал уйдёт случайному человеку, раз в час. Он не узнает, от кого.")
             Button(action: model.sendToAnyone) {
@@ -411,12 +413,12 @@ struct CloseCircles: View {
             }
             .padding(.top, 4)
 
-            TimelineView(.periodic(from: .now, by: 10)) { context in
+            TimelineView(.periodic(from: .now, by: 10)) { _ in
                 // With names under the circles there is no caption: the names say who,
                 // the tooltips say the rest, and a line that came and went on hover
                 // made the whole menu jump. Only the hint to add circles stays.
                 if !named || (close.isEmpty && !model.contacts.isEmpty) {
-                    caption(close, at: context.date)
+                    caption(close)
                         .font(.system(size: 12.5, weight: .semibold))
                         .lineLimit(1)
                         .frame(height: 18)
@@ -427,11 +429,10 @@ struct CloseCircles: View {
     }
 
     @ViewBuilder
-    private func caption(_ close: [Contact], at now: Date) -> some View {
-        // "Улетело" only right after: later in the hour it would be stale.
-        let justSent = model.anyoneSentAt.map { now.timeIntervalSince($0) < 120 } ?? false
+    private func caption(_ close: [Contact]) -> some View {
+        let justSent = model.anyoneWait.justSent()
         if hovered == AnyoneCircle.id || (hovered == nil && model.sent == nil && justSent) {
-            Text(justSent ? tr("Улетело кому-то ♥") : model.anyoneWait(at: now).map { tr("Кому-нибудь — через {n} мин", ["n": $0]) } ?? tr("Кому-нибудь на свете"))
+            Text(justSent ? tr("Улетело кому-то ♥") : model.anyoneWait.minutes().map { tr("Кому-нибудь — через {n} мин", ["n": $0]) } ?? tr("Кому-нибудь на свете"))
                 .foregroundColor(.muted)
         } else if let focus = close.first(where: { $0.id == (model.sent ?? hovered) }) {
             Text(model.sent == focus.id ? tr("{name} — улетело ♥", ["name": focus.label]) : focus.label)

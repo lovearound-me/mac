@@ -16,6 +16,8 @@ let package = Package(
             path: "Sources/Needed",
             // build.sh puts Sparkle.framework in Contents/Frameworks.
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
-        )
+        ),
+        // Only `swift test` builds it, never build.sh.
+        .testTarget(name: "NeededTests", dependencies: ["Needed"], path: "Tests/NeededTests")
     ]
 )

@@ -205,9 +205,10 @@ final class AppModel: ObservableObject {
         guard stream.device == nil else { return }
         stream.restart()
     }
-    /// When this Mac last sent a signal to anyone: one an hour.
-    @Published private(set) var anyoneSentAt: Date? { didSet { defaults.set(anyoneSentAt, forKey: "anyoneSentAt") } }
+    /// The hour between signals to anyone.
+    @Published private(set) var anyoneWait: AnyoneWait
     @Published private(set) var anyoneSending = false
+    private var anyoneSend: Task<Void, Never>?
     /// When each contact was last sent a signal from this Mac, for "Недавние".
     private var lastSent: [String: Date] { didSet { defaults.set(lastSent, forKey: "lastSent") } }
     @Published private(set) var pausedUntil: Date? {
@@ -253,7 +254,7 @@ final class AppModel: ObservableObject {
         acceptAnyone = defaults.object(forKey: "acceptAnyone") as? Bool ?? true
         receiveHere = defaults.object(forKey: "receiveHere") as? Bool ?? true
         circleNames = defaults.object(forKey: "circleNames") as? Bool ?? false
-        anyoneSentAt = defaults.object(forKey: "anyoneSentAt") as? Date
+        anyoneWait = AnyoneWait(defaults: defaults)
         defaults.removeObject(forKey: "contactColors") // kept on the server now
         lastSent = defaults.dictionary(forKey: "lastSent") as? [String: Date] ?? [:]
         pausedUntil = defaults.object(forKey: "pausedUntil") as? Date
@@ -271,6 +272,7 @@ final class AppModel: ObservableObject {
             Task { if await self.makeDeviceIfNeeded() { self.stream.restart() } }
         }
         stream.onOnline = { [weak self] up in self?.connectionChanged(up) }
+        stream.onLimits = { [weak self] seconds, openedAt in self?.anyoneWait.told(seconds, openedAt: openedAt) }
         stream.onSync = { [weak self] in
             Task {
                 // Not halfway through saving a new order: that would show it half-applied.
@@ -419,20 +421,27 @@ final class AppModel: ObservableObject {
     /// server spends the hour on the try and accepts it even with nobody
     /// online, so "Улетело" is all the sender ever learns.
     func sendToAnyone() {
-        guard anyoneWait() == nil, !anyoneSending else {
-            Log.info("signal", "to anyone: not now (\(anyoneSending ? "sending" : "\(anyoneWait() ?? 0) min to wait"))")
+        guard anyoneWait.minutes() == nil, !anyoneSending else {
+            Log.info("signal", "to anyone: not now (\(anyoneSending ? "sending" : "\(anyoneWait.minutes() ?? 0) min to wait"))")
             return
         }
         anyoneSending = true
         Log.info("signal", "sending to anyone")
-        Task {
-            defer { anyoneSending = false }
+        let startedAt = AnyoneWait.now()
+        // What `limits` says meanwhile goes into anyoneWait by itself; a
+        // failure leaves that as it is. Cancelled: signed out, so the answer
+        // is nobody's.
+        anyoneSend = Task {
+            defer { if !Task.isCancelled { anyoneSending = false } }
             do {
                 try await api.signalAnyone()
                 Log.info("signal", "sent to anyone")
-                anyoneSentAt = Date()
+                guard !Task.isCancelled else { return }
+                anyoneWait.accepted(startedAt: startedAt)
                 problem = nil
                 overlay.play(color: Self.starColor, emoji: Overlay.stars, calm: calmEffect)
+            } catch where Task.isCancelled {
+                Log.info("signal", "to anyone: signed out before the answer")
             } catch let error as AuthError where error.endsSession {
                 Log.error("signal", "to anyone not sent: \(Log.describe(error))")
                 signInFailure = tr("Сохранённый вход больше не действует.")
@@ -440,15 +449,8 @@ final class AppModel: ObservableObject {
                 problem = tr("Нужно войти заново")
             } catch let error as APIError where error.status == 429 {
                 Log.info("signal", "to anyone: already sent this hour (\(Log.describe(error)))")
-                // Sent from another device this hour. With retry_after the
-                // wait is exact; without it about an hour from now, two
-                // minutes back so the circle doesn't say "Улетело кому-то"
-                // for a signal sent elsewhere.
-                if case .limited(let wait?) = error {
-                    anyoneSentAt = Date().addingTimeInterval(-(3600 - min(wait, 3600)))
-                } else {
-                    anyoneSentAt = Date().addingTimeInterval(-120)
-                }
+                // Sent from another device this hour: the server says how long is left.
+                if case .limited(let wait) = error { anyoneWait.refused(wait) }
                 problem = nil
             } catch let error as APIError where error.status == 401 {
                 Log.error("signal", "to anyone not sent: \(Log.describe(error))")
@@ -458,13 +460,6 @@ final class AppModel: ObservableObject {
                 problem = tr("Не улетело, проверь интернет")
             }
         }
-    }
-
-    /// Whole minutes until the next signal to anyone, or nil if it can go now.
-    func anyoneWait(at now: Date = Date()) -> Int? {
-        guard let anyoneSentAt else { return nil }
-        let left = anyoneSentAt.addingTimeInterval(3600).timeIntervalSince(now)
-        return left > 0 ? Int((left / 60).rounded(.up)) : nil
     }
 
     static let starColor = NSColor(hex: 0xF2C46B)
@@ -899,6 +894,9 @@ final class AppModel: ObservableObject {
     func signOut(dropDevice: Bool = true, reason: String = "«Выйти»") {
         Log.info("account", "signing out: \(reason)" + (dropDevice ? "" : ", the device went with the account"))
         stream.stop()
+        anyoneSend?.cancel()
+        anyoneSending = false
+        anyoneWait.clear()
         let device = deviceID
         remember(device: nil)
         if dropDevice, let device {
@@ -948,7 +946,6 @@ final class AppModel: ObservableObject {
         lastSent = [:]
         // Not carried over to an account made here next.
         pausedUntil = nil
-        anyoneSentAt = nil
         signOut(dropDevice: false, reason: "the account was deleted")
     }
 

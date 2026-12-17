@@ -170,7 +170,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
                                                           object: nil, queue: .main) { [weak self] _ in
             Log.info("app", "woke from sleep: reconnecting")
-            Task { @MainActor in self?.model.stream.restart() }
+            Task { @MainActor in
+                self?.model.stream.restart()
+                // The minutes of "Кому-нибудь", which nothing counted in the sleep.
+                self?.model.objectWillChange.send()
+            }
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification,
                                                           object: nil, queue: .main) { _ in

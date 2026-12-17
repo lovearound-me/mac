@@ -17,6 +17,9 @@ final class Stream {
     /// The address book may have changed: on every (re)connect, since events
     /// could be missed while offline, and on a "sync" hint from the server.
     var onSync: () -> Void = {}
+    /// `limits`: seconds until the next signal to anyone, and when the socket
+    /// that says so was opened (`AnyoneWait.now`).
+    var onLimits: (Int, TimeInterval) -> Void = { _, _ in }
     /// True once the server said "ready" on the current socket, false when it is gone.
     var onOnline: (Bool) -> Void = { _ in }
 
@@ -41,6 +44,8 @@ final class Stream {
     }
     /// When the current socket was opened, for how long it lived.
     private var connectedAt: Date?
+    /// The same for `onLimits`.
+    private var openedAt: TimeInterval = 0
 
     init(auth: Auth) {
         self.auth = auth
@@ -114,6 +119,7 @@ final class Stream {
             let socket = URLSession.shared.webSocketTask(with: req)
             Log.info("stream", "connecting" + (device.map { " as device \($0)" } ?? (anyone ? "" : ", anyone=false")))
             connectedAt = Date()
+            openedAt = AnyoneWait.now()
             task = socket
             socket.resume()
             receive(socket, gen)
@@ -205,6 +211,13 @@ final class Stream {
         case "sync":
             Log.info("stream", "sync hint")
             onSync()
+        case "limits":
+            guard let seconds = AnyoneWait.seconds(in: text) else {
+                Log.info("stream", "limits without a time this version can read")
+                return
+            }
+            Log.info("stream", "limits: the next signal to anyone in \(seconds) s")
+            onLimits(seconds, openedAt)
         case "event":
             // Unknown types and versions are ignored, so old apps survive new events.
             guard let event = msg["event"] as? [String: Any],

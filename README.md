@@ -46,6 +46,7 @@ settings and moves the session over on the first launch.
 | `Presenting.swift` | full screen or a mirrored display: incoming signals stay quiet |
 | `Overlay.swift` | one click-through window per screen, Core Animation glow + emoji |
 | `AppModel.swift` | state, local settings, `lovearound://` link handling |
+| `AnyoneWait.swift` | the hour between signals to anyone, whichever device sent the last one: from the socket (`limits`) and the answers to a send |
 | `App.swift` | entry point, status item, popover and its right-click menu |
 | `Windows.swift` | the book and settings windows |
 | `Migration.swift` | settings and session from the old `app.needed.mac` |
@@ -126,6 +127,10 @@ xcode-select --install   # Command Line Tools, Swift 5.9+
 ./build.sh               # → dist/Love Around.app, dist/LoveAround.dmg
 ./publish.sh             # → the GitHub release v0.2.<N> + appcast (the key: only in CI)
 ```
+
+`swift test` checks `AnyoneWait.swift` (`Tests/NeededTests`; it needs Xcode, not
+only the Command Line Tools). The file is Foundation only, so on Linux it and
+its test also run as a package of their own, named `Needed`, in `swift:5.10`.
 
 With a "Developer ID Application" identity in the login keychain, `build.sh`
 signs the app with it (hardened runtime, Sparkle's helpers inside out), then
