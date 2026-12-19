@@ -11,7 +11,9 @@ settings and moves the session over on the first launch.
 
 - A heart in the menu bar opens a popover: "О ком ты сейчас думаешь?", the
   sparkles circle for "Кому-нибудь на свете", the people "рядом" as
-  circles (dragged to reorder), then the rest of the list. A click sends a bare
+  circles (dragged to reorder), then all other contacts, most recently sent to
+  first. The order stays put until the next opening. Long lists and search
+  results scroll above Love ID. A click sends a bare
   signal. Each opening starts on this screen. A right click on the heart:
   pause, settings, "Проверить обновления…", quit. No global hotkeys, on purpose: they clash with other
   apps, and a signal should be a deliberate tap.

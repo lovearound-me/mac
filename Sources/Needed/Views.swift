@@ -31,6 +31,7 @@ struct RootView: View {
 struct MainView: View {
     @EnvironmentObject var model: AppModel
     @State private var query = ""
+    @State private var opening = 0
 
     private var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespaces)
@@ -102,32 +103,20 @@ struct MainView: View {
 
                 if !trimmedQuery.isEmpty {
                     let found = model.contactsByName.filter { $0.label.localizedCaseInsensitiveContains(trimmedQuery) }
-                    VStack(spacing: 2) {
-                        ForEach(found) { contact in
-                            ContactRow(contact: contact)
-                        }
-                        if found.isEmpty {
-                            Text(tr("Никого с таким именем"))
-                                .foregroundColor(.muted)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 14)
-                        }
+                    if found.isEmpty {
+                        Text(tr("Никого с таким именем"))
+                            .foregroundColor(.muted)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                    } else {
+                        ContactList(contacts: found).id(trimmedQuery)
                     }
                 } else if !model.otherContacts.isEmpty {
-                    // A short book fits whole; a long one shows the recent few.
-                    let others = model.otherContacts
-                    let shown = others.count <= 5 ? others : Array(others.prefix(4))
                     VStack(alignment: .leading, spacing: 2) {
-                        Caption(shown.count < others.count ? tr("Недавние") : tr("Остальные"))
+                        Caption(tr("Остальные"))
                             .padding(.horizontal, 10)
                             .padding(.bottom, 2)
-                        ForEach(shown) { contact in
-                            ContactRow(contact: contact)
-                        }
-                        if shown.count < others.count {
-                            LinkRow(symbol: "book", title: tr("Вся книга · {n}", ["n": model.contacts.count])) { model.onOpenBook(nil) }
-                                .padding(.horizontal, 6)
-                        }
+                        ContactList(contacts: model.otherContacts).id(opening)
                     }
                 }
             }
@@ -147,6 +136,7 @@ struct MainView: View {
         // Each opening starts from an empty search.
         .onReceive(NotificationCenter.default.publisher(for: NSPopover.didCloseNotification)) { _ in
             query = ""
+            opening += 1
         }
     }
 }
@@ -321,8 +311,38 @@ struct AnyoneCircle: View {
     }
 }
 
+private struct ContactList: View {
+    let contacts: [Contact]
+    @FocusState private var focused: String?
+
+    private var rows: some View {
+        VStack(spacing: 2) {
+            ForEach(contacts) { contact in
+                ContactRow(contact: contact)
+                    .focused($focused, equals: contact.id)
+            }
+        }
+    }
+
+    var body: some View {
+        if contacts.count <= 5 {
+            rows
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView { rows }
+                    // Leave half of the sixth row visible.
+                    .frame(height: 5 * (ContactRow.height + 2) + ContactRow.height / 2)
+                    .onChange(of: focused) { id in
+                        if let id { proxy.scrollTo(id) }
+                    }
+            }
+        }
+    }
+}
+
 /// A person in the book: a row with a name, a click sends.
 struct ContactRow: View {
+    static let height: CGFloat = 42
     @EnvironmentObject var model: AppModel
     let contact: Contact
     @State private var hover = false
@@ -347,7 +367,7 @@ struct ContactRow: View {
                     }
                 }
                 .padding(.horizontal, 10)
-                .frame(height: 42)
+                .frame(height: Self.height)
                 .background(
                     RoundedRectangle(cornerRadius: 11)
                         .fill(color.tintColor.opacity(sent ? 1 : hover ? 0.6 : 0))

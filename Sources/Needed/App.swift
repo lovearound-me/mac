@@ -324,6 +324,7 @@ final class StatusBar: NSObject, NSPopoverDelegate {
             return
         }
         if !popover.isShown {
+            model.prepareContactList()
             model.readLaunchAtLogin()
             NSApp.activate(ignoringOtherApps: true)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)

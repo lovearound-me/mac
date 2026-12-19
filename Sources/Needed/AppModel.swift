@@ -209,7 +209,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var anyoneWait: AnyoneWait
     @Published private(set) var anyoneSending = false
     private var anyoneSend: Task<Void, Never>?
-    /// When each contact was last sent a signal from this Mac, for "Недавние".
+    /// When each contact was last sent a signal from this Mac, for sorting the list.
     private var lastSent: [String: Date] { didSet { defaults.set(lastSent, forKey: "lastSent") } }
     @Published private(set) var pausedUntil: Date? {
         didSet {
@@ -557,10 +557,17 @@ final class AppModel: ObservableObject {
         contacts.filter(\.isClose)
     }
 
+    // Keep the sent marker under the pointer until the popover reopens.
+    @Published private var lastSentAtOpening: [String: Date] = [:]
+
+    func prepareContactList() {
+        lastSentAtOpening = lastSent
+    }
+
     /// Everyone else, the most recently signalled first, then by name.
     var otherContacts: [Contact] {
         contacts.filter { !$0.isClose }.sorted { a, b in
-            let (ta, tb) = (lastSent[a.id] ?? .distantPast, lastSent[b.id] ?? .distantPast)
+            let (ta, tb) = (lastSentAtOpening[a.id] ?? .distantPast, lastSentAtOpening[b.id] ?? .distantPast)
             return ta != tb ? ta > tb : a.label.localizedStandardCompare(b.label) == .orderedAscending
         }
     }
@@ -944,6 +951,7 @@ final class AppModel: ObservableObject {
             throw error
         }
         lastSent = [:]
+        lastSentAtOpening = [:]
         // Not carried over to an account made here next.
         pausedUntil = nil
         signOut(dropDevice: false, reason: "the account was deleted")
