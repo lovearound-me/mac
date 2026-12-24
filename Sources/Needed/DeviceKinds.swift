@@ -17,7 +17,7 @@ struct KindInfo {
 }
 
 enum DeviceSection {
-    case receive, who, book, does, name, token
+    case receive, who, does, name, token
 }
 
 enum DeviceRemoval {
@@ -102,7 +102,6 @@ extension Device {
         if info.group == .apps { return [.receive, .who, .name] }
         var out: [DeviceSection] = []
         if link != "phone" { out.append(.who) }
-        if isWatch || (hasAbout && may("send")) { out.append(.book) }
         out += [.does, .name]
         if !paired && !isWatch && link != "phone" { out.append(.token) }
         return out

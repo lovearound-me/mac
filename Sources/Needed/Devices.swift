@@ -424,30 +424,6 @@ private struct DeviceCard: View {
                 .frame(height: 40)
             }
         }
-        if parts.contains(.book) {
-            Divider().padding(.leading, 12)
-            HStack {
-                Text(tr("Кто в списке")).font(.system(size: 13.5))
-                Spacer()
-                Picker(tr("Кто в списке"), selection: Binding(
-                    get: { device.book ?? .all },
-                    set: { book in
-                        guard book != .chosen, book != (device.book ?? .all) else { return }
-                        change(["book": book == .close ? "close" : "all"])
-                    })) {
-                    Text(tr("все из книги")).tag(Device.Book.all)
-                    Text(tr("близкие")).tag(Device.Book.close)
-                    if device.book == .chosen {
-                        Text(tr("выбранные на телефоне")).tag(Device.Book.chosen)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .fixedSize()
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 40)
-        }
     }
 
     @ViewBuilder private func divider(_ shown: Bool) -> some View {
